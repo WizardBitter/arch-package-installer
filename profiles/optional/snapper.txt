@@ -1,0 +1,5 @@
+# Installed when you choose snapper snapshots (btrfs root only).
+# On GRUB, grub-btrfs and inotify-tools are added so snapshots show up in
+# the boot menu.
+snapper
+snap-pac                # snapshot before and after every pacman transaction

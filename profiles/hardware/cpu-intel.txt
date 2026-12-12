@@ -1,0 +1,2 @@
+# Intel processor: CPU microcode updates (loaded at boot by mkinitcpio).
+intel-ucode

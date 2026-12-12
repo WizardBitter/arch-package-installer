@@ -1,0 +1,8 @@
+# NVIDIA graphics (GTX 16xx / RTX 20xx and newer).
+# The kernel module is picked by the script: nvidia-open for the standard
+# kernel, or nvidia-open-dkms plus headers when other kernels are installed.
+# lib32-* lines are only used by the gaming profile.
+nvidia-utils
+lib32-nvidia-utils
+nvidia-settings
+libva-nvidia-driver     # hardware video decoding in browsers

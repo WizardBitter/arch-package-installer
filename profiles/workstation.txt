@@ -1,0 +1,37 @@
+# Workstation profile: development, virtual machines and office work.
+
+# --- Development ---
+base-devel
+git
+github-cli
+python
+python-pipx
+nodejs
+npm
+rustup
+go
+cmake
+ninja
+gdb
+jq
+ripgrep
+fd
+neovim
+# windsurf-bin          # Windsurf editor: no longer on the AUR (Dec 2026); install it from windsurf.com
+
+# --- Containers ---
+docker
+docker-compose
+
+# --- Virtual machines ---
+qemu-full
+libvirt
+virt-manager
+dnsmasq
+
+# --- Office & printing ---
+libreoffice-fresh
+cups
+
+# --- Firewall ---
+ufw

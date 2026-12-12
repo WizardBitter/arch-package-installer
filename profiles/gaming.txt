@@ -1,0 +1,75 @@
+# Gaming profile. Needs the [multilib] repo, which the script enables.
+# Vulkan drivers for your graphics card are added automatically.
+
+# --- Steam & performance tools ---
+steam
+gamemode
+lib32-gamemode
+gamescope
+mangohud
+lib32-mangohud
+goverlay
+protontricks
+lutris
+game-devices-udev       # makes many game controllers work out of the box
+
+# --- Wine, for Windows games outside Steam ---
+wine
+wine-gecko
+wine-mono
+winetricks
+dxvk-bin
+vkd3d
+lib32-vkd3d
+
+# --- Libraries Wine can use but doesn't install by itself ---
+# (Wine's optional dependencies, 64-bit and 32-bit)
+alsa-lib
+lib32-alsa-lib
+alsa-plugins
+lib32-alsa-plugins
+libpulse
+lib32-libpulse
+openal
+lib32-openal
+mpg123
+lib32-mpg123
+giflib
+lib32-giflib
+gnutls
+lib32-gnutls
+gtk3
+lib32-gtk3
+libjpeg-turbo
+lib32-libjpeg-turbo
+libldap
+lib32-libldap
+libva
+lib32-libva
+libxcomposite
+lib32-libxcomposite
+libxinerama
+lib32-libxinerama
+libxslt
+lib32-libxslt
+opencl-icd-loader
+lib32-opencl-icd-loader
+v4l-utils
+lib32-v4l-utils
+vulkan-icd-loader
+lib32-vulkan-icd-loader
+
+# --- Video playback in games (cutscenes) ---
+gst-plugins-base-libs
+lib32-gst-plugins-base-libs
+gst-plugins-good
+lib32-gst-plugins-good
+gst-plugins-bad
+gst-plugins-ugly
+gst-plugin-pipewire
+gst-plugin-va
+
+# --- Extras ---
+dosbox
+wqy-zenhei              # Chinese/Japanese/Korean font, fixes missing text in some games
+libretro-swanstation-git # PlayStation 1 core for RetroArch

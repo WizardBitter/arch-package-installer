@@ -1,0 +1,51 @@
+# Installed with every profile.
+#
+# One package per line. Text after # is ignored.
+# Packages found in the enabled repos (official, multilib, Chaotic-AUR) are
+# installed with pacman; anything else is built from the AUR.
+
+# --- Archives & files ---
+7zip
+unzip
+unrar
+tar
+rsync
+tree
+fzf
+
+# --- System tools ---
+btop
+htop
+nvtop
+fastfetch
+cronie
+gparted
+timeshift
+octopi
+flatpak
+flatseal
+
+# --- Maintenance (used by the system tweaks) ---
+pacman-contrib          # paccache: cleans old packages from the cache
+zram-generator          # compressed swap in RAM
+reflector               # keeps the mirror list fresh
+
+# --- Everyday apps ---
+firefox
+firefox-ublock-origin
+vlc
+geany
+ghostty
+cava
+yt-dlp
+nmap
+
+# --- Shell prompt & fonts ---
+oh-my-posh-bin
+awesome-terminal-fonts
+terminus-font
+ttf-fira-code
+ttf-hack-nerd
+ttf-jetbrains-mono-nerd
+ttf-liberation
+ttf-ubuntu-font-family

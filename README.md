@@ -1,55 +1,160 @@
 # Arch Linux Package Installer Script
 
-A robust Bash script to automate package installations on Arch Linux. Customize package selections by modifying the arrays within the script.
+A Bash script that sets up a fresh Arch Linux install for **gaming**, **workstation** use, or **both**. It installs drivers for your hardware, your chosen packages, and recommended system settings. Package lists live in plain text files, so you can change what gets installed without touching the script.
+
+[![Checks](https://github.com/WizardBitter/arch-package-installer/actions/workflows/checks.yml/badge.svg)](https://github.com/WizardBitter/arch-package-installer/actions/workflows/checks.yml)
 
 ## Features
 
-- Installs packages from official Arch Linux repositories, AUR (via `paru` or `yay`), and Flatpak
-- Optional installation of gaming-related packages
-- Colorful terminal output with detailed logging
-- Verifies system requirements before execution
-- Optimizes mirror selection for faster downloads
+- Three profiles: Gaming, Workstation, or Both
+- Installs from the official repos, the AUR (via `paru` or `yay`) and Flathub
+- Enables the `multilib` repo for Steam and 32-bit games
+- Detects your hardware and installs what it needs (see [Hardware](#hardware))
+- Applies recommended system settings (see [System tweaks](#system-tweaks))
+- Optional [snapper snapshots](#snapshots-snapper) on btrfs, so you can roll back a bad update
+- Optional [linux-zen kernel](#linux-zen-kernel), made the default boot entry
+- Optionally adds the [Chaotic-AUR](https://aur.chaotic.cx/) repo for ready-built AUR packages
+- Ranks the fastest HTTPS mirrors with `reflector`
+- Installs packages in batches; if a batch fails, it retries one by one and lists exactly what failed at the end
+- Shows the full plan and asks before changing anything
+- `--dry-run` to preview, `--yes` to run without questions
+- Backs up every system config file before changing it
 
 ## Usage
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/WizardBitter/arch-package-installer.git
-   ```
-2. Navigate to the script directory:
-   ```bash
-   cd arch-package-installer
-   ```
-3. Make the script executable:
-   ```bash
-   chmod +x installpacks.sh
-   ```
-4. Customize package lists (optional):
-   - Open `installpacks.sh` in a text editor.
-   - Edit package arrays at lines **314–320** (core packages) and **325-330** (Flatpak packages) to include or exclude desired packages.
-5. Run the script:
-   ```bash
-   ./installpacks.sh
-   ```
-6. Follow the interactive prompts to select installation options.
+```bash
+git clone https://github.com/WizardBitter/arch-package-installer.git
+cd arch-package-installer
+./installpacks.sh
+```
 
-### Supported Installations
+Run it as your **normal user**, not as root or with `sudo`. It asks for your sudo password once and keeps it active while it runs. AUR packages can't be built as root.
 
-- **System Packages**: Utilities like `7zip`, `firefox`, and more
-- **Development Tools**: Compilers, IDEs, and version control systems
-- **Multimedia Apps**: Media players, editors, and codecs
-- **System Utilities**: Disk management, monitoring tools, and tweaks
-- **Flatpak Applications**: Cross-platform apps via Flatpak
-- **Gaming Packages** (optional): Steam, Wine, and gaming dependencies
+The script asks which profile to use, which AUR helper to install, which country to take mirrors from, and whether to add Chaotic-AUR. It then shows everything it's about to install and waits for you to confirm.
 
-### Logging
+### Options
 
-Installation details are logged to:
-- `/tmp/installpacks.log` (general output)
-- `/tmp/installpacks_error.log` (error messages)
+| Option | What it does |
+| --- | --- |
+| `-p`, `--profile NAME` | `gaming`, `workstation` or `both` |
+| `-a`, `--aur-helper NAME` | `paru` or `yay` |
+| `-c`, `--country CODES` | Mirror countries, e.g. `US` or `US,CA` |
+| `--no-mirrors` | Leave the mirror list alone |
+| `--chaotic` / `--no-chaotic` | Add or skip Chaotic-AUR without asking |
+| `--no-hardware` | Don't install drivers or microcode for detected hardware |
+| `--no-tweaks` | Don't change pacman/makepkg settings, zram, services or groups |
+| `--snapper` / `--no-snapper` | Set up snapper snapshots, or don't, without asking (btrfs only) |
+| `--zen` / `--no-zen` | Install the linux-zen kernel, or don't, without asking |
+| `-y`, `--yes` | No questions; use the defaults (needs `--profile`) |
+| `-n`, `--dry-run` | Show what would happen without changing anything |
+| `-h`, `--help` | Show help |
+
+Examples:
+
+```bash
+./installpacks.sh --profile gaming --dry-run
+./installpacks.sh --profile both --country US --yes
+```
+
+## Profiles
+
+Each profile is a set of text files in `profiles/`:
+
+| File | Used by |
+| --- | --- |
+| `base.txt`, `base-flatpak.txt` | every profile |
+| `gaming.txt`, `gaming-flatpak.txt` | Gaming and Both |
+| `workstation.txt`, `workstation-flatpak.txt` | Workstation and Both |
+| `hardware/*.txt` | Matching hardware (see [Hardware](#hardware)) |
+| `optional/snapper.txt`, `optional/zen-kernel.txt` | When you choose snapshots or linux-zen |
+
+- **Base:** everyday tools, Firefox, VLC, terminal, fonts, Timeshift, Flatpak, plus apps like Spotify, Obsidian and Vesktop.
+- **Gaming:** Steam, Lutris, GameMode, Gamescope, MangoHud, Wine with its optional libraries, DXVK, controller support, Heroic, ProtonPlus and emulators.
+- **Workstation:** compilers and developer tools, Docker, QEMU/virt-manager, LibreOffice, printing (CUPS) and a firewall (ufw).
+
+### Hardware
+
+The script checks the machine and adds packages from `profiles/hardware/`:
+
+| Found | Installed |
+| --- | --- |
+| AMD or Intel CPU | CPU microcode (`amd-ucode` / `intel-ucode`) |
+| AMD graphics | Mesa and the Vulkan driver |
+| Intel graphics | Mesa, the Vulkan driver and hardware video decoding |
+| NVIDIA graphics (GTX 16xx / RTX 20xx or newer) | The NVIDIA driver. `nvidia-open` on the standard kernel, or `nvidia-open-dkms` plus headers if you have other kernels (e.g. `linux-zen`). It also removes `kms` from the mkinitcpio hooks, as the Arch Wiki recommends. |
+| Older NVIDIA card | Nothing. You get a warning with a link to the legacy driver instead. |
+| Battery (laptop) | `power-profiles-daemon` |
+| Bluetooth adapter | `bluez` and `bluez-utils` |
+
+32-bit (`lib32-*`) driver libraries are only installed with the gaming profile.
+
+### System tweaks
+
+Unless you pass `--no-tweaks`, the script also:
+
+- **pacman:** turns on colour, 10 parallel downloads and detailed package lists
+- **AUR builds:** uses all CPU cores and skips debug packages (via `/etc/makepkg.conf.d/`)
+- **zram:** sets up compressed swap in RAM (half of RAM, up to 8 GB) with the Arch Wiki's recommended settings, unless zram is already configured
+- **Timers:** turns on weekly SSD trim (`fstrim.timer`), package cache cleanup (`paccache.timer`), weekly mirror refresh (`reflector.timer`) and `cronie`
+- **Hardware services:** Bluetooth, and power profiles on laptops
+- **Gaming:** adds you to the `gamemode` group
+- **Workstation:**
+  - turns on Docker, libvirt and CUPS, and adds you to the `docker` and `libvirt` groups
+  - turns on the ufw firewall: incoming blocked, outgoing allowed, with SSH allowed if it's running and libvirt's VM network let through
+
+The script backs up every config file it changes as `<file>.bak-<date>-<time>`.
+
+### Snapshots (snapper)
+
+If `/` is btrfs, the script offers to set up [snapper](https://wiki.archlinux.org/title/Snapper) (default: yes):
+
+- `snap-pac` takes a snapshot before and after every pacman run, so any update or install can be undone
+- Snapshots are also taken hourly (5 kept) and daily (7 kept); pacman snapshots are capped at 10
+- On GRUB, `grub-btrfs` adds the snapshots to the boot menu, so you can boot one if an update breaks the system
+- A snapshot named "Before arch-package-installer" is taken before the main install
+- Only `/` is snapshotted, not `/home`
+- Timeshift is left out, since it would also manage btrfs snapshots
+
+If `/.snapshots` is already a separate subvolume (archinstall's btrfs layout does this), the script uses it, following the [Arch Wiki steps](https://wiki.archlinux.org/title/Snapper#Configuration_of_snapper_and_mount_point). If snapper already has a config for `/`, its settings are left alone.
+
+List snapshots with `snapper -c root list`. See the Arch Wiki for [restoring a snapshot](https://wiki.archlinux.org/title/Snapper#Restoring_/_to_its_previous_snapshot).
+
+### linux-zen kernel
+
+The script can install [linux-zen](https://wiki.archlinux.org/title/Kernel#Officially_supported_kernels), a kernel tuned for desktop responsiveness and gaming. It asks with a default of yes for the gaming profile and no for workstation.
+
+- The standard `linux` kernel stays installed as a fallback in the boot menu
+- **GRUB:** sets `GRUB_TOP_LEVEL` so linux-zen is first in the menu, then regenerates `grub.cfg`
+- **systemd-boot:** copies your standard kernel's entry to `arch-zen.conf` (same kernel options) and makes it the `default` in `loader.conf`
+- **Other boot loaders** (or unified kernel images): the kernel is installed, but you need to add its boot entry yourself
+- With an NVIDIA card, the driver switches to `nvidia-open-dkms` so it's built for both kernels
+
+### Customising
+
+Edit the files in `profiles/`: put one package per line, and anything after `#` is ignored. You don't need to say where a package comes from. The script installs anything found in the enabled repos with pacman and builds the rest from the AUR. Flatpak files take Flathub app IDs such as `org.gimp.GIMP`.
+
+Packages listed in more than one file are only installed once.
+
+## After installing
+
+- Reboot so new drivers, microcode, group memberships and settings take effect.
+- Being in the `docker` group is equivalent to root access. Remove yourself with `sudo gpasswd -d "$USER" docker` if you'd rather run Docker with sudo.
+
+## Logs
+
+Each run writes a full log to `~/.local/state/arch-package-installer/install-<date>-<time>.log`.
+
+## Checks
+
+GitHub Actions (`.github/workflows/checks.yml`) runs on every push and once a week:
+
+- **ShellCheck** on the scripts
+- **Package names:** `scripts/check-packages.sh` confirms every package in `profiles/` still exists in the official repos, the AUR or Flathub. Arch renames and drops packages from time to time, so this catches broken names before a real install does.
+- **Dry run** of the installer for each profile in an Arch container
 
 ## Notes
 
-- Ensure `yay` or `paru` is installed for AUR package support
-- An active internet connection is required.
-- Review the script before running to confirm package selections align with your needs.
+- Run it on the installed system after booting into it, not from the install media's `arch-chroot`.
+- Needs an internet connection and at least 10 GB free on `/`.
+- `update-grub` is only installed if the system uses GRUB.
+- Review the profile files before running so the package choices suit you.

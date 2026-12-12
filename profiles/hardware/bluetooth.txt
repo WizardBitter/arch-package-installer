@@ -1,0 +1,3 @@
+# Installed when a Bluetooth adapter is found.
+bluez
+bluez-utils

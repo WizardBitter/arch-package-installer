@@ -1,0 +1,5 @@
+# AMD graphics. lib32-* lines are only used by the gaming profile.
+mesa
+lib32-mesa
+vulkan-radeon
+lib32-vulkan-radeon

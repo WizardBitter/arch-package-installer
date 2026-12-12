@@ -1,0 +1,6 @@
+# Intel graphics. lib32-* lines are only used by the gaming profile.
+mesa
+lib32-mesa
+vulkan-intel
+lib32-vulkan-intel
+intel-media-driver      # hardware video decoding (Broadwell and newer)

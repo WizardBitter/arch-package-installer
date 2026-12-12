@@ -1,0 +1,2 @@
+# AMD processor: CPU microcode updates (loaded at boot by mkinitcpio).
+amd-ucode

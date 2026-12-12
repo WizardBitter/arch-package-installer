@@ -1,0 +1,2 @@
+# Installed when a battery is found.
+power-profiles-daemon

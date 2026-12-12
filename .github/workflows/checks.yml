@@ -1,0 +1,47 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, to catch packages renamed or removed upstream.
+    - cron: "23 5 * * 1"
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck installpacks.sh scripts/*.sh
+
+  packages:
+    name: Package names exist
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable multilib and install tools
+        run: |
+          sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /etc/pacman.conf
+          pacman -Syu --noconfirm --needed curl jq
+      - run: ./scripts/check-packages.sh
+
+  dry-run:
+    name: Installer dry run (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [gaming, workstation, both]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools and create a normal user
+        run: |
+          pacman -Syu --noconfirm --needed sudo curl
+          useradd -m tester
+          chmod -R a+rX "$GITHUB_WORKSPACE"
+      - name: Dry run
+        run: sudo -u tester ./installpacks.sh --profile ${{ matrix.profile }} --yes --dry-run --no-chaotic

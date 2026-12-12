@@ -25,6 +25,11 @@ octopi
 flatpak
 flatseal
 
+# --- Maintenance (used by the system tweaks) ---
+pacman-contrib          # paccache: cleans old packages from the cache
+zram-generator          # compressed swap in RAM
+reflector               # keeps the mirror list fresh
+
 # --- Everyday apps ---
 firefox
 firefox-ublock-origin

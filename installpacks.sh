@@ -19,8 +19,14 @@ RUN_STAMP="$(date '+%Y%m%d-%H%M%S')"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/arch-package-installer"
 LOG_FILE="$LOG_DIR/install-$RUN_STAMP.log"
 MIN_FREE_GB=10
-PACMAN_CONF="${PACMAN_CONF:-/etc/pacman.conf}"
-MIRRORLIST="${MIRRORLIST:-/etc/pacman.d/mirrorlist}"
+USER_NAME="$(id -un)"
+
+# For testing only: point the script at a fake /etc or fake hardware.
+ETC_DIR="${ETC_DIR:-/etc}"
+HW_ROOT="${HW_ROOT:-}"
+
+PACMAN_CONF="$ETC_DIR/pacman.conf"
+MIRRORLIST="$ETC_DIR/pacman.d/mirrorlist"
 
 # Options, set by flags or by prompts
 PROFILE=""
@@ -31,6 +37,16 @@ SKIP_MIRRORS=0
 USE_CHAOTIC=""        # "" = ask, 1 = yes, 0 = no
 MIRROR_COUNTRY=""
 COUNTRY_GIVEN=0
+APPLY_TWEAKS=1
+DETECT_HARDWARE=1
+
+# Hardware, filled in by detect_hardware
+CPU_VENDOR=""         # amd or intel
+GPU_VENDORS=()        # any of: amd intel nvidia
+NVIDIA_SUPPORTED=1    # 0 = card too old for the current NVIDIA driver
+IS_LAPTOP=0
+HAS_BLUETOOTH=0
+KERNELS=()            # installed kernel packages, e.g. linux linux-lts
 
 # Filled in while running
 NATIVE_PACKAGES=()
@@ -40,6 +56,8 @@ AUR_PACKAGES=()
 FAILED=()
 TEMP_DIR=""
 SUDO_KEEPALIVE_PID=""
+NEED_RELOGIN=0
+CHANGED_MKINITCPIO=0
 
 # Colours
 RED=$'\033[0;31m'
@@ -96,7 +114,8 @@ usage() {
     cat <<EOF
 Usage: ./installpacks.sh [options]
 
-Installs packages for a new Arch Linux system from the lists in profiles/.
+Sets up a new Arch Linux system: drivers for your hardware, packages from the
+lists in profiles/, and recommended system settings.
 
 Options:
   -p, --profile NAME      gaming, workstation or both (asked if not given)
@@ -107,6 +126,8 @@ Options:
       --no-mirrors        don't update the mirror list with reflector
       --chaotic           add the Chaotic-AUR repository without asking
       --no-chaotic        don't add the Chaotic-AUR repository
+      --no-hardware       don't install drivers/microcode for detected hardware
+      --no-tweaks         don't change pacman/makepkg settings, zram or services
   -y, --yes               don't ask anything; use defaults (needs --profile)
   -n, --dry-run           show what would be done, change nothing
   -h, --help              show this help
@@ -123,6 +144,8 @@ EOF
 # --------------------------------------------------------------------------
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
+
+is_installed() { pacman -Qq "$1" >/dev/null 2>&1; }
 
 # Run a command, or only print it in dry-run mode.
 run() {
@@ -149,11 +172,33 @@ ask_yes_no() {
 # Copy a system file to <file>.bak-<timestamp> before changing it.
 backup_file() {
     local file=$1 backup="$1.bak-$RUN_STAMP"
-    if [[ -e $backup ]]; then
-        return 0   # already backed up during this run
+    if [[ ! -e $file || -e $backup ]]; then
+        return 0   # nothing to back up, or already backed up during this run
     fi
     run sudo cp -a "$file" "$backup"
     log "Backed up $file to $backup"
+}
+
+# write_root_file PATH < content
+# Writes a root-owned config file, backing up any different existing file.
+write_root_file() {
+    local path=$1 content
+    content=$(cat)
+    if (( DRY_RUN )); then
+        echo "${BLUE}[dry-run]${NC} write $path:"
+        local line
+        while IFS= read -r line; do
+            echo "      $line"
+        done <<<"$content"
+        return 0
+    fi
+    if [[ -f $path && "$(cat "$path")" == "$content" ]]; then
+        return 0
+    fi
+    backup_file "$path"
+    sudo mkdir -p "$(dirname "$path")"
+    printf '%s\n' "$content" | sudo tee "$path" >/dev/null
+    log "Wrote $path"
 }
 
 # Print the package names in a list file: comments and blank lines removed.
@@ -178,7 +223,9 @@ on_error() {
 
 # Ask for the sudo password once and keep it fresh until the script ends.
 start_sudo_keepalive() {
-    (( DRY_RUN )) && return 0
+    if (( DRY_RUN )); then
+        return 0
+    fi
     sudo -v || die "sudo authentication failed"
     (
         while kill -0 "$$" 2>/dev/null; do
@@ -202,6 +249,8 @@ parse_args() {
             --no-mirrors)    SKIP_MIRRORS=1 ;;
             --chaotic)       USE_CHAOTIC=1 ;;
             --no-chaotic)    USE_CHAOTIC=0 ;;
+            --no-hardware)   DETECT_HARDWARE=0 ;;
+            --no-tweaks)     APPLY_TWEAKS=0 ;;
             -y|--yes)        ASSUME_YES=1 ;;
             -n|--dry-run)    DRY_RUN=1 ;;
             -h|--help)       usage; exit 0 ;;
@@ -237,6 +286,10 @@ check_system_requirements() {
     command_exists curl   || die "curl is required but not installed"
     [[ -d $PROFILE_DIR ]] || die "Profile folder not found: $PROFILE_DIR"
 
+    if command_exists systemd-detect-virt && systemd-detect-virt --quiet --chroot; then
+        die "This looks like a chroot. Boot into the installed system and run the script there, so services can be started."
+    fi
+
     local free_gb
     free_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
     if (( free_gb < MIN_FREE_GB )); then
@@ -253,7 +306,7 @@ check_system_requirements() {
 choose_profile() {
     if [[ -z $PROFILE ]]; then
         echo "${CYAN}${BOLD}What will this computer be used for?${NC}"
-        echo "${YELLOW}  1) Gaming${NC}       Steam, Wine, Proton tools, emulators"
+        echo "${YELLOW}  1) Gaming${NC}       Steam, Wine, Lutris, Proton tools, emulators"
         echo "${YELLOW}  2) Workstation${NC}  development tools, containers, virtual machines, office"
         echo "${YELLOW}  3) Both${NC}"
         local choice
@@ -270,7 +323,8 @@ choose_profile() {
     log "Profile: $PROFILE"
 }
 
-profile_includes_gaming() { [[ $PROFILE == gaming || $PROFILE == both ]]; }
+profile_includes_gaming()      { [[ $PROFILE == gaming || $PROFILE == both ]]; }
+profile_includes_workstation() { [[ $PROFILE == workstation || $PROFILE == both ]]; }
 
 profile_parts() {
     case $PROFILE in
@@ -307,7 +361,9 @@ choose_aur_helper() {
 }
 
 choose_mirror_country() {
-    (( SKIP_MIRRORS )) && return 0
+    if (( SKIP_MIRRORS )); then
+        return 0
+    fi
     if (( ! COUNTRY_GIVEN && ! ASSUME_YES )); then
         echo "${CYAN}Which country (or countries) should mirrors come from?${NC}"
         echo "Use country codes such as US or US,CA. Leave blank to pick the fastest mirrors worldwide."
@@ -327,47 +383,127 @@ choose_chaotic() {
 }
 
 # --------------------------------------------------------------------------
+# Hardware detection
+# --------------------------------------------------------------------------
+
+detect_hardware() {
+    if (( ! DETECT_HARDWARE )); then
+        return 0
+    fi
+
+    local cpu
+    cpu=$(awk -F': *' '/^vendor_id/ {print $2; exit}' "$HW_ROOT/proc/cpuinfo" 2>/dev/null || true)
+    case $cpu in
+        AuthenticAMD) CPU_VENDOR=amd ;;
+        GenuineIntel) CPU_VENDOR=intel ;;
+    esac
+
+    # Graphics cards: PCI display controllers (class 0x03xxxx). Read from
+    # /sys so it works without pciutils and before any driver is loaded.
+    local dev class vendor device amd=0 intel=0 nvidia=0
+    for dev in "$HW_ROOT"/sys/bus/pci/devices/*; do
+        [[ -r $dev/class ]] || continue
+        class=$(<"$dev/class")
+        [[ $class == 0x03* ]] || continue
+        vendor=$(<"$dev/vendor")
+        device=$(<"$dev/device")
+        case $vendor in
+            0x1002) amd=1 ;;
+            0x8086) intel=1 ;;
+            0x10de)
+                nvidia=1
+                # The current driver supports Turing (GTX 16xx / RTX 20xx,
+                # PCI IDs from 0x1e00) and newer.
+                if (( device < 0x1e00 )); then
+                    NVIDIA_SUPPORTED=0
+                fi
+                ;;
+        esac
+    done
+    GPU_VENDORS=()
+    if (( amd ));    then GPU_VENDORS+=(amd); fi
+    if (( intel ));  then GPU_VENDORS+=(intel); fi
+    if (( nvidia )); then GPU_VENDORS+=(nvidia); fi
+
+    if compgen -G "$HW_ROOT/sys/class/power_supply/BAT*" >/dev/null; then
+        IS_LAPTOP=1
+    fi
+    if compgen -G "$HW_ROOT/sys/class/bluetooth/hci*" >/dev/null; then
+        HAS_BLUETOOTH=1
+    fi
+
+    local f
+    KERNELS=()
+    for f in "$HW_ROOT"/usr/lib/modules/*/pkgbase; do
+        if [[ -r $f ]]; then
+            KERNELS+=("$(<"$f")")
+        fi
+    done
+    if (( ${#KERNELS[@]} == 0 )); then
+        KERNELS=(linux)
+    fi
+    mapfile -t KERNELS < <(printf '%s\n' "${KERNELS[@]}" | sort -u)
+}
+
+has_gpu() { [[ " ${GPU_VENDORS[*]} " == *" $1 "* ]]; }
+
+nvidia_driver_wanted() { has_gpu nvidia && (( NVIDIA_SUPPORTED )); }
+
+# NVIDIA kernel module: the prebuilt one only matches the standard kernel.
+nvidia_module_packages() {
+    if [[ ${KERNELS[*]} == linux ]]; then
+        echo nvidia-open
+    else
+        echo nvidia-open-dkms
+        local k
+        for k in "${KERNELS[@]}"; do
+            echo "$k-headers"
+        done
+    fi
+}
+
+hardware_packages() {
+    local vendor
+    if [[ -n $CPU_VENDOR ]]; then
+        read_list "$PROFILE_DIR/hardware/cpu-$CPU_VENDOR.txt"
+    fi
+    for vendor in "${GPU_VENDORS[@]}"; do
+        if [[ $vendor == nvidia ]]; then
+            if ! nvidia_driver_wanted; then
+                continue
+            fi
+            nvidia_module_packages
+        fi
+        read_list "$PROFILE_DIR/hardware/gpu-$vendor.txt"
+    done
+    if (( IS_LAPTOP )); then
+        read_list "$PROFILE_DIR/hardware/laptop.txt"
+    fi
+    if (( HAS_BLUETOOTH )); then
+        read_list "$PROFILE_DIR/hardware/bluetooth.txt"
+    fi
+}
+
+# --------------------------------------------------------------------------
 # Package lists
 # --------------------------------------------------------------------------
 
 uses_grub() {
-    [[ -f /boot/grub/grub.cfg ]] || pacman -Qq grub >/dev/null 2>&1
-}
-
-# Vulkan drivers for the graphics cards in this machine. Read from /sys so it
-# works before pciutils (lspci) is installed.
-gpu_packages() {
-    local vendor_file vendor
-    local amd=0 intel=0 nvidia=0
-    for vendor_file in /sys/class/drm/card*/device/vendor; do
-        [[ -r $vendor_file ]] || continue
-        vendor=$(<"$vendor_file")
-        case $vendor in
-            0x1002) amd=1 ;;
-            0x8086) intel=1 ;;
-            0x10de) nvidia=1 ;;
-        esac
-    done
-    if (( amd )); then
-        echo vulkan-radeon
-        echo lib32-vulkan-radeon
-    fi
-    if (( intel )); then
-        echo vulkan-intel
-        echo lib32-vulkan-intel
-    fi
-    if (( nvidia )); then
-        if pacman -Qq nvidia-utils >/dev/null 2>&1; then
-            echo lib32-nvidia-utils
-        else
-            warn "NVIDIA card found, but the NVIDIA driver isn't installed. Install it first (see https://wiki.archlinux.org/title/NVIDIA), then run this script again so Steam uses the right Vulkan driver." >&2
-        fi
-    fi
+    [[ -f /boot/grub/grub.cfg ]] || is_installed grub
 }
 
 load_packages() {
     local part
     local -a native=() flat=() tmp=()
+
+    # Hardware packages go first so pacman uses the right Vulkan driver to
+    # satisfy Steam's lib32-vulkan-driver dependency instead of guessing.
+    mapfile -t tmp < <(hardware_packages)
+    if ! profile_includes_gaming; then
+        # 32-bit libraries need multilib, which only the gaming profile enables.
+        mapfile -t tmp < <(printf '%s\n' "${tmp[@]}" | grep -v '^lib32-' || true)
+    fi
+    native+=("${tmp[@]}")
 
     for part in $(profile_parts); do
         mapfile -t tmp < <(read_list "$PROFILE_DIR/$part.txt")
@@ -375,13 +511,6 @@ load_packages() {
         mapfile -t tmp < <(read_list "$PROFILE_DIR/$part-flatpak.txt")
         flat+=("${tmp[@]}")
     done
-
-    if profile_includes_gaming; then
-        # Listed before Steam so pacman uses these to satisfy Steam's
-        # lib32-vulkan-driver dependency instead of picking one at random.
-        mapfile -t tmp < <(gpu_packages)
-        native=("${tmp[@]}" "${native[@]}")
-    fi
 
     if uses_grub; then
         native+=(update-grub)
@@ -410,9 +539,55 @@ split_packages() {
     done
 }
 
+show_hardware() {
+    if (( ! DETECT_HARDWARE )); then
+        echo "${BOLD}Hardware:${NC}      detection skipped (--no-hardware)"
+        return 0
+    fi
+    local gpus=() v
+    for v in "${GPU_VENDORS[@]}"; do
+        case $v in
+            amd) gpus+=(AMD) ;;
+            intel) gpus+=(Intel) ;;
+            nvidia) gpus+=(NVIDIA) ;;
+        esac
+    done
+    echo "${BOLD}CPU:${NC}           ${CPU_VENDOR:-unknown}"
+    echo "${BOLD}Graphics:${NC}      ${gpus[*]:-none found}"
+    echo "${BOLD}Laptop:${NC}        $( (( IS_LAPTOP )) && echo yes || echo no )"
+    echo "${BOLD}Bluetooth:${NC}     $( (( HAS_BLUETOOTH )) && echo yes || echo no )"
+    echo "${BOLD}Kernels:${NC}       ${KERNELS[*]}"
+    if has_gpu nvidia && (( ! NVIDIA_SUPPORTED )); then
+        warn "Your NVIDIA card is older than GTX 16xx / RTX 20xx, which the current NVIDIA driver no longer supports. No NVIDIA driver will be installed; see https://wiki.archlinux.org/title/NVIDIA for the legacy driver."
+    fi
+}
+
+show_tweaks() {
+    if (( ! APPLY_TWEAKS )); then
+        echo "${BOLD}System tweaks:${NC} skipped (--no-tweaks)"
+        return 0
+    fi
+    echo "${BOLD}System tweaks:${NC}"
+    echo "  • pacman: colour, 10 parallel downloads, detailed package lists"
+    echo "  • AUR builds use all CPU cores and skip debug packages"
+    echo "  • zram compressed swap (half of RAM, up to 8 GB)"
+    echo "  • weekly SSD trim and package cache cleanup; cron service"
+    (( SKIP_MIRRORS )) || echo "  • weekly mirror list refresh"
+    (( HAS_BLUETOOTH )) && echo "  • Bluetooth service"
+    (( IS_LAPTOP )) && echo "  • power profiles service (battery saving)"
+    profile_includes_gaming && echo "  • you join the gamemode group"
+    if profile_includes_workstation; then
+        echo "  • Docker, libvirt (virtual machines) and printing services"
+        echo "  • you join the docker and libvirt groups"
+        echo "  • ufw firewall on: block incoming, allow outgoing"
+    fi
+    return 0
+}
+
 show_plan() {
     section_header "Installation Plan"
     echo "${BOLD}Profile:${NC}       $PROFILE"
+    show_hardware
     echo "${BOLD}AUR helper:${NC}    $AUR_HELPER"
     if (( SKIP_MIRRORS )); then
         echo "${BOLD}Mirrors:${NC}       leave as they are"
@@ -420,7 +595,11 @@ show_plan() {
         echo "${BOLD}Mirrors:${NC}       fastest HTTPS mirrors in ${MIRROR_COUNTRY:-any country}"
     fi
     echo "${BOLD}Chaotic-AUR:${NC}   $( (( USE_CHAOTIC )) && echo yes || echo no )"
-    profile_includes_gaming && echo "${BOLD}multilib:${NC}      enabled (needed for Steam and 32-bit games)"
+    if profile_includes_gaming; then
+        echo "${BOLD}multilib:${NC}      enabled (needed for Steam and 32-bit games)"
+    fi
+    echo
+    show_tweaks
     echo
     echo "${BOLD}${#NATIVE_PACKAGES[@]} system packages:${NC}"
     printf '%s ' "${NATIVE_PACKAGES[@]}" | fmt -w 76 | sed 's/^/  /'
@@ -438,13 +617,13 @@ show_plan() {
 }
 
 # --------------------------------------------------------------------------
-# System setup
+# System setup (before installing packages)
 # --------------------------------------------------------------------------
 
 enable_multilib() {
-    profile_includes_gaming || return 0
-    section_header "Enabling the multilib Repository"
-
+    if ! profile_includes_gaming; then
+        return 0
+    fi
     if grep -q '^\[multilib\]' "$PACMAN_CONF"; then
         log "multilib is already enabled"
         return 0
@@ -458,8 +637,70 @@ enable_multilib() {
     log "multilib enabled"
 }
 
+tune_pacman() {
+    if (( ! APPLY_TWEAKS )); then
+        return 0
+    fi
+    backup_file "$PACMAN_CONF"
+    run sudo sed -i -E \
+        -e 's/^#(Color)[[:space:]]*$/\1/' \
+        -e 's/^#(VerbosePkgLists)[[:space:]]*$/\1/' \
+        -e 's/^#?ParallelDownloads.*/ParallelDownloads = 10/' \
+        "$PACMAN_CONF"
+
+    # Add any setting that wasn't in the file at all, under [options].
+    local line
+    if (( ! DRY_RUN )); then
+        for line in "Color" "VerbosePkgLists" "ParallelDownloads = 10"; do
+            if ! grep -q "^${line%% *}" "$PACMAN_CONF"; then
+                sudo sed -i "/^\[options\]/a $line" "$PACMAN_CONF"
+            fi
+        done
+    fi
+    log "pacman: colour, 10 parallel downloads, detailed package lists"
+}
+
+configure_pacman() {
+    section_header "Configuring pacman"
+    enable_multilib
+    tune_pacman
+}
+
+configure_makepkg() {
+    if (( ! APPLY_TWEAKS )); then
+        return 0
+    fi
+    # Drop-in file: read after /etc/makepkg.conf, so updates to that file
+    # never conflict with these settings.
+    write_root_file "$ETC_DIR/makepkg.conf.d/50-arch-package-installer.conf" <<'EOF'
+# Written by arch-package-installer.
+# Build AUR packages on all CPU cores and don't make separate debug packages.
+MAKEFLAGS="-j$(nproc)"
+OPTIONS=("${OPTIONS[@]/#debug/!debug}")
+EOF
+    log "AUR builds will use all CPU cores"
+}
+
+# Keep the nouveau driver out of the initramfs so it can't grab the card
+# before the NVIDIA driver loads (Arch Wiki: NVIDIA, "Installation").
+prepare_nvidia() {
+    if ! nvidia_driver_wanted; then
+        return 0
+    fi
+    local conf="$ETC_DIR/mkinitcpio.conf"
+    if [[ -f $conf ]] && grep -qE '^HOOKS=.*[( ]kms[ )]' "$conf"; then
+        section_header "Preparing for the NVIDIA Driver"
+        backup_file "$conf"
+        run sudo sed -i -E '/^HOOKS=/ s/ kms([ )])/\1/' "$conf"
+        CHANGED_MKINITCPIO=1
+        log "Removed the kms hook from $conf"
+    fi
+}
+
 setup_mirrors() {
-    (( SKIP_MIRRORS )) && return 0
+    if (( SKIP_MIRRORS )); then
+        return 0
+    fi
     section_header "Updating Package Mirrors"
 
     if ! command_exists reflector; then
@@ -473,11 +714,8 @@ setup_mirrors() {
 
     backup_file "$MIRRORLIST"
 
-    local -a args=(--protocol https --age 12 --latest 20 --sort rate --save "$MIRRORLIST")
-    if [[ -n $MIRROR_COUNTRY ]]; then
-        args=(--country "$MIRROR_COUNTRY" "${args[@]}")
-    fi
-
+    local -a args
+    mapfile -t args < <(reflector_args)
     progress "Ranking mirrors (${MIRROR_COUNTRY:-worldwide}); this can take a minute..."
     if run sudo reflector "${args[@]}" && { (( DRY_RUN )) || [[ -s "$MIRRORLIST" ]]; }; then
         log "Mirror list updated"
@@ -487,8 +725,18 @@ setup_mirrors() {
     fi
 }
 
+# One argument per line, shared by the first run and the weekly timer.
+reflector_args() {
+    if [[ -n $MIRROR_COUNTRY ]]; then
+        printf '%s\n' --country "$MIRROR_COUNTRY"
+    fi
+    printf '%s\n' --protocol https --age 12 --latest 20 --sort rate --save "$MIRRORLIST"
+}
+
 setup_chaotic_aur() {
-    (( USE_CHAOTIC )) || return 0
+    if (( ! USE_CHAOTIC )); then
+        return 0
+    fi
     section_header "Setting up the Chaotic-AUR Repository"
 
     if grep -q '^\[chaotic-aur\]' "$PACMAN_CONF"; then
@@ -535,6 +783,8 @@ install_aur_helper() {
 
     run sudo pacman -S --needed --noconfirm base-devel git ||
         die "Couldn't install base-devel and git (needed to build AUR packages)"
+
+    configure_makepkg
 
     if command_exists "$AUR_HELPER"; then
         log "$AUR_HELPER is already installed"
@@ -614,10 +864,19 @@ install_native_packages() {
     fi
     install_all "repository" pacman_install "${REPO_PACKAGES[@]}"
     install_all "AUR" aur_install "${AUR_PACKAGES[@]}"
+
+    if (( CHANGED_MKINITCPIO )); then
+        progress "Rebuilding the initramfs..."
+        if ! run sudo mkinitcpio -P; then
+            FAILED+=("initramfs rebuild (run: sudo mkinitcpio -P)")
+        fi
+    fi
 }
 
 install_flatpaks() {
-    (( ${#FLATPAK_PACKAGES[@]} )) || return 0
+    if (( ${#FLATPAK_PACKAGES[@]} == 0 )); then
+        return 0
+    fi
     section_header "Installing Flatpak Apps"
 
     if (( ! DRY_RUN )) && ! command_exists flatpak; then
@@ -635,6 +894,147 @@ install_flatpaks() {
     install_all "Flatpak" flatpak_install "${FLATPAK_PACKAGES[@]}"
 }
 
+# --------------------------------------------------------------------------
+# System tweaks (after installing packages)
+# --------------------------------------------------------------------------
+
+# enable_unit UNIT PACKAGE: enable and start a service if its package is installed.
+enable_unit() {
+    local unit=$1 pkg=$2
+    if (( ! DRY_RUN )) && ! is_installed "$pkg"; then
+        warn "Skipping $unit: $pkg isn't installed"
+        return 0
+    fi
+    if run sudo systemctl enable --now "$unit"; then
+        log "Enabled $unit"
+    else
+        FAILED+=("$unit (service)")
+        error_log "Couldn't enable $unit"
+    fi
+}
+
+add_to_group() {
+    local group=$1
+    if (( ! DRY_RUN )) && ! getent group "$group" >/dev/null; then
+        warn "Group $group doesn't exist; skipping"
+        return 0
+    fi
+    if id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$group"; then
+        return 0
+    fi
+    if run sudo usermod -aG "$group" "$USER_NAME"; then
+        log "Added $USER_NAME to the $group group"
+        NEED_RELOGIN=1
+    else
+        FAILED+=("adding you to the $group group")
+    fi
+}
+
+setup_zram() {
+    if (( ! DRY_RUN )) && ! is_installed zram-generator; then
+        warn "zram-generator isn't installed; skipping zram"
+        return 0
+    fi
+    local conf="$ETC_DIR/systemd/zram-generator.conf"
+    if [[ -f $conf ]]; then
+        log "zram is already configured ($conf); leaving it as is"
+        return 0
+    fi
+    write_root_file "$conf" <<'EOF'
+# Compressed swap in RAM. See https://wiki.archlinux.org/title/Zram
+[zram0]
+zram-size = min(ram / 2, 8192)
+compression-algorithm = zstd
+EOF
+    # Recommended for swap on zram (Arch Wiki: Zram, "Optimizing swap on zram").
+    write_root_file "$ETC_DIR/sysctl.d/99-vm-zram-parameters.conf" <<'EOF'
+vm.swappiness = 180
+vm.watermark_boost_factor = 0
+vm.watermark_scale_factor = 125
+vm.page-cluster = 0
+EOF
+    run sudo systemctl daemon-reload
+    if run sudo systemctl start systemd-zram-setup@zram0.service; then
+        log "zram swap is on"
+    else
+        warn "zram will start after a reboot"
+    fi
+    run sudo sysctl --system >/dev/null
+}
+
+setup_mirror_timer() {
+    if (( SKIP_MIRRORS )); then
+        return 0
+    fi
+    # Same options as the first run, written as "--flag value" pairs.
+    reflector_args | paste -d ' ' - - | write_root_file "$ETC_DIR/xdg/reflector/reflector.conf"
+    enable_unit reflector.timer reflector
+}
+
+setup_firewall() {
+    if (( ! DRY_RUN )) && ! is_installed ufw; then
+        warn "ufw isn't installed; skipping the firewall"
+        return 0
+    fi
+    # Keep remote access working if this machine is reached over SSH.
+    if systemctl is-active --quiet sshd 2>/dev/null; then
+        run sudo ufw allow ssh
+    fi
+    run sudo ufw default deny incoming
+    run sudo ufw default allow outgoing
+    # Let virtual machines on libvirt's default network reach DHCP, DNS
+    # and the internet.
+    run sudo ufw allow in on virbr0
+    run sudo ufw route allow in on virbr0
+    run sudo ufw route allow out on virbr0
+    if run sudo ufw --force enable; then
+        log "Firewall on: incoming connections blocked, outgoing allowed"
+    else
+        FAILED+=("enabling the ufw firewall")
+    fi
+    enable_unit ufw.service ufw
+}
+
+apply_system_tweaks() {
+    if (( ! APPLY_TWEAKS )); then
+        return 0
+    fi
+    section_header "Applying System Tweaks"
+
+    setup_zram
+    enable_unit fstrim.timer util-linux
+    enable_unit paccache.timer pacman-contrib
+    enable_unit cronie.service cronie
+    setup_mirror_timer
+
+    if (( HAS_BLUETOOTH )); then
+        enable_unit bluetooth.service bluez
+    fi
+    if (( IS_LAPTOP )); then
+        enable_unit power-profiles-daemon.service power-profiles-daemon
+    fi
+
+    if profile_includes_gaming; then
+        add_to_group gamemode
+    fi
+
+    if profile_includes_workstation; then
+        enable_unit docker.service docker
+        add_to_group docker
+        enable_unit libvirtd.service libvirt
+        add_to_group libvirt
+        if (( DRY_RUN )) || is_installed libvirt; then
+            run sudo virsh net-autostart default || warn "Couldn't set libvirt's default network to start automatically"
+        fi
+        enable_unit cups.service cups
+        setup_firewall
+    fi
+}
+
+# --------------------------------------------------------------------------
+# Summary
+# --------------------------------------------------------------------------
+
 show_summary() {
     section_header "Summary"
 
@@ -649,11 +1049,20 @@ show_summary() {
 
     echo
     echo "${BOLD}Next steps:${NC}"
-    echo "  • Reboot so new drivers and services take effect."
-    if [[ $PROFILE == workstation || $PROFILE == both ]]; then
+    echo "  • Reboot so new drivers, microcode and settings take effect."
+    if (( NEED_RELOGIN )); then
+        echo "  • You were added to new groups; they apply after you log in again (a reboot does this)."
+    fi
+    if (( ! APPLY_TWEAKS )) && profile_includes_workstation; then
         echo "  • Services are installed but not turned on. For example:"
         echo "      sudo systemctl enable --now docker libvirtd cups ufw"
-        echo "      sudo usermod -aG docker,libvirt \"\$USER\"   (then log out and back in)"
+    fi
+    if profile_includes_workstation && (( APPLY_TWEAKS )); then
+        echo "  • Note: the docker group gives root-level access. Remove yourself with"
+        echo "      sudo gpasswd -d $USER_NAME docker   if you'd rather use sudo for Docker."
+    fi
+    if has_gpu nvidia && (( ! NVIDIA_SUPPORTED )); then
+        echo "  • Your NVIDIA card needs the legacy driver: https://wiki.archlinux.org/title/NVIDIA"
     fi
     echo "  • Log: $LOG_FILE"
 
@@ -675,7 +1084,9 @@ main() {
     trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
     print_header
-    (( DRY_RUN )) && warn "Dry run: nothing will be changed"
+    if (( DRY_RUN )); then
+        warn "Dry run: nothing will be changed"
+    fi
 
     section_header "Checking System Requirements"
     check_system_requirements
@@ -685,17 +1096,20 @@ main() {
     choose_aur_helper
     choose_mirror_country
     choose_chaotic
+    detect_hardware
     load_packages
     show_plan
 
     start_sudo_keepalive
-    enable_multilib
+    configure_pacman
+    prepare_nvidia
     setup_mirrors
     setup_chaotic_aur
     system_upgrade
     install_aur_helper
     install_native_packages
     install_flatpaks
+    apply_system_tweaks
 
     if ! show_summary; then
         exit 1

@@ -10,6 +10,8 @@ mangohud
 lib32-mangohud
 goverlay
 protontricks
+lutris
+game-devices-udev       # makes many game controllers work out of the box
 
 # --- Wine, for Windows games outside Steam ---
 wine

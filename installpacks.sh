@@ -63,6 +63,8 @@ SUDO_KEEPALIVE_PID=""
 NEED_RELOGIN=0
 CHANGED_MKINITCPIO=0
 NEED_GRUB_MKCONFIG=0
+ZEN_IS_DEFAULT=0
+MANUAL_STEPS=()       # things the script couldn't do and you need to do by hand
 
 # Colours
 RED=$'\033[0;31m'
@@ -1100,6 +1102,7 @@ set_grub_default_zen() {
         printf '\n%s\n' "$line" | sudo tee -a "$conf" >/dev/null
     fi
     NEED_GRUB_MKCONFIG=1
+    ZEN_IS_DEFAULT=1
     log "linux-zen will be the default GRUB entry"
 }
 
@@ -1113,8 +1116,8 @@ add_systemd_boot_zen_entry() {
     boot=$(sudo bootctl --print-boot-path 2>/dev/null || true)
     entries="$boot/loader/entries"
     if [[ -z $boot ]] || ! sudo test -d "$entries"; then
-        warn "Couldn't find systemd-boot's entries folder; add a linux-zen entry yourself"
-        FAILED+=("linux-zen boot entry")
+        warn "Couldn't find systemd-boot's entries folder"
+        MANUAL_STEPS+=("Add a systemd-boot entry for linux-zen (/vmlinuz-linux-zen, /initramfs-linux-zen.img)")
         return 0
     fi
 
@@ -1125,8 +1128,8 @@ add_systemd_boot_zen_entry() {
                 -exec grep -lE '^linux[[:space:]]+/vmlinuz-linux[[:space:]]*$' {} + 2>/dev/null |
               grep -v fallback | head -n 1 || true)
         if [[ -z $src ]]; then
-            warn "No systemd-boot entry for the standard kernel found (maybe you use unified kernel images); add a linux-zen entry yourself"
-            FAILED+=("linux-zen boot entry")
+            warn "No systemd-boot entry for the standard kernel found (maybe you use unified kernel images)"
+            MANUAL_STEPS+=("Add a systemd-boot entry for linux-zen (/vmlinuz-linux-zen, /initramfs-linux-zen.img)")
             return 0
         fi
         content=$(sudo sed -E \
@@ -1144,6 +1147,7 @@ add_systemd_boot_zen_entry() {
     else
         printf 'default arch-zen.conf\n' | sudo tee -a "$loader" >/dev/null
     fi
+    ZEN_IS_DEFAULT=1
     log "linux-zen is the default systemd-boot entry (the standard kernel is still in the menu)"
 }
 
@@ -1160,8 +1164,8 @@ configure_zen_boot() {
         grub)         set_grub_default_zen ;;
         systemd-boot) add_systemd_boot_zen_entry ;;
         *)
-            warn "Your boot loader wasn't recognised. Add an entry for /boot/vmlinuz-linux-zen with /boot/initramfs-linux-zen.img yourself."
-            FAILED+=("linux-zen boot entry (unrecognised boot loader)")
+            warn "Your boot loader wasn't recognised, so no linux-zen boot entry was added"
+            MANUAL_STEPS+=("Add a boot entry for linux-zen: kernel /boot/vmlinuz-linux-zen, initramfs /boot/initramfs-linux-zen.img")
             ;;
     esac
 }
@@ -1331,6 +1335,12 @@ show_summary() {
         echo "${GREEN}${BOLD}✨ Everything installed successfully! ✨${NC}"
     fi
 
+    if (( ${#MANUAL_STEPS[@]} )); then
+        echo
+        echo "${YELLOW}${BOLD}Please do these by hand:${NC}"
+        printf '  • %s\n' "${MANUAL_STEPS[@]}"
+    fi
+
     echo
     echo "${BOLD}Next steps:${NC}"
     echo "  • Reboot so new drivers, microcode and settings take effect."
@@ -1348,7 +1358,7 @@ show_summary() {
     if has_gpu nvidia && (( ! NVIDIA_SUPPORTED )); then
         echo "  • Your NVIDIA card needs the legacy driver: https://wiki.archlinux.org/title/NVIDIA"
     fi
-    if (( USE_ZEN )); then
+    if (( ZEN_IS_DEFAULT )); then
         echo "  • linux-zen is the default kernel. If it ever won't boot, pick the standard"
         echo "    \"Arch Linux\" entry in the boot menu. Check which is running with: uname -r"
     fi

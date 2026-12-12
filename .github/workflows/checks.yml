@@ -25,7 +25,9 @@ jobs:
       - name: Enable multilib and install tools
         run: |
           sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /etc/pacman.conf
+          grep -n -A2 'multilib' /etc/pacman.conf
           pacman -Syu --noconfirm --needed curl jq
+          echo "multilib packages: $(pacman -Slq multilib | wc -l)"
       - run: ./scripts/check-packages.sh
 
   dry-run:

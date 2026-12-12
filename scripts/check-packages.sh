@@ -27,6 +27,11 @@ mapfile -t native < <(
 )
 mapfile -t flatpaks < <(read_list profiles/*-flatpak.txt | sort -u)
 
+if ! pacman -Slq multilib >/dev/null 2>&1; then
+    echo "The multilib repo isn't enabled and synced, so gaming packages can't be checked." >&2
+    exit 2
+fi
+
 missing=()
 
 # --- Official repos, then the AUR for whatever is left -------------------

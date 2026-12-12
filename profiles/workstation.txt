@@ -17,7 +17,7 @@ jq
 ripgrep
 fd
 neovim
-windsurf-bin            # Windsurf AI code editor
+# windsurf-bin          # Windsurf editor: no longer on the AUR (Dec 2026); install it from windsurf.com
 
 # --- Containers ---
 docker

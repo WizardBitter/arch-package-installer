@@ -628,12 +628,15 @@ enable_multilib() {
         log "multilib is already enabled"
         return 0
     fi
-    if ! grep -q '^#\[multilib\]' "$PACMAN_CONF"; then
-        die "Couldn't find the [multilib] section in $PACMAN_CONF. Enable it by hand (https://wiki.archlinux.org/title/Official_repositories#multilib) and run again."
-    fi
-
     backup_file "$PACMAN_CONF"
-    run sudo sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' "$PACMAN_CONF"
+    if grep -q '^#\[multilib\]' "$PACMAN_CONF"; then
+        run sudo sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' "$PACMAN_CONF"
+    elif (( DRY_RUN )); then
+        run sudo tee -a "$PACMAN_CONF" "<<< [multilib] Include = /etc/pacman.d/mirrorlist"
+    else
+        # No commented-out section to enable (e.g. a trimmed pacman.conf): add one.
+        printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' | sudo tee -a "$PACMAN_CONF" >/dev/null
+    fi
     log "multilib enabled"
 }
 

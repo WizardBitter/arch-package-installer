@@ -24,8 +24,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Enable multilib and install tools
         run: |
-          sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /etc/pacman.conf
-          grep -n -A2 'multilib' /etc/pacman.conf
+          # The archlinux image's pacman.conf has no [multilib] section.
+          grep -q '^\[multilib\]' /etc/pacman.conf ||
+            printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
           pacman -Syu --noconfirm --needed curl jq
           echo "multilib packages: $(pacman -Slq multilib | wc -l)"
       - run: ./scripts/check-packages.sh

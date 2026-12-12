@@ -17,7 +17,7 @@ jq
 ripgrep
 fd
 neovim
-windsurf
+windsurf-bin            # Windsurf AI code editor
 
 # --- Containers ---
 docker

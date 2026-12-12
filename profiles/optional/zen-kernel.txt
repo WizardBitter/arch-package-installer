@@ -1,0 +1,4 @@
+# Installed when you choose the linux-zen kernel. The standard kernel stays
+# installed as a fallback.
+linux-zen
+linux-zen-headers       # needed for DKMS drivers such as nvidia-open-dkms

@@ -11,6 +11,8 @@ A Bash script that sets up a fresh Arch Linux install for **gaming**, **workstat
 - Enables the `multilib` repo for Steam and 32-bit games
 - Detects your hardware and installs what it needs (see [Hardware](#hardware))
 - Applies recommended system settings (see [System tweaks](#system-tweaks))
+- Optional [snapper snapshots](#snapshots-snapper) on btrfs, so you can roll back a bad update
+- Optional [linux-zen kernel](#linux-zen-kernel), made the default boot entry
 - Optionally adds the [Chaotic-AUR](https://aur.chaotic.cx/) repo for ready-built AUR packages
 - Ranks the fastest HTTPS mirrors with `reflector`
 - Installs packages in batches; if a batch fails, it retries one by one and lists exactly what failed at the end
@@ -41,6 +43,8 @@ The script asks which profile to use, which AUR helper to install, which country
 | `--chaotic` / `--no-chaotic` | Add or skip Chaotic-AUR without asking |
 | `--no-hardware` | Don't install drivers or microcode for detected hardware |
 | `--no-tweaks` | Don't change pacman/makepkg settings, zram, services or groups |
+| `--snapper` / `--no-snapper` | Set up snapper snapshots, or don't, without asking (btrfs only) |
+| `--zen` / `--no-zen` | Install the linux-zen kernel, or don't, without asking |
 | `-y`, `--yes` | No questions; use the defaults (needs `--profile`) |
 | `-n`, `--dry-run` | Show what would happen without changing anything |
 | `-h`, `--help` | Show help |
@@ -61,6 +65,8 @@ Each profile is a set of text files in `profiles/`:
 | `base.txt`, `base-flatpak.txt` | every profile |
 | `gaming.txt`, `gaming-flatpak.txt` | Gaming and Both |
 | `workstation.txt`, `workstation-flatpak.txt` | Workstation and Both |
+| `hardware/*.txt` | Matching hardware (see [Hardware](#hardware)) |
+| `optional/snapper.txt`, `optional/zen-kernel.txt` | When you choose snapshots or linux-zen |
 
 - **Base:** everyday tools, Firefox, VLC, terminal, fonts, Timeshift, Flatpak, plus apps like Spotify, Obsidian and Vesktop.
 - **Gaming:** Steam, Lutris, GameMode, Gamescope, MangoHud, Wine with its optional libraries, DXVK, controller support, Heroic, ProtonPlus and emulators.
@@ -97,6 +103,31 @@ Unless you pass `--no-tweaks`, the script also:
   - turns on the ufw firewall: incoming blocked, outgoing allowed, with SSH allowed if it's running and libvirt's VM network let through
 
 The script backs up every config file it changes as `<file>.bak-<date>-<time>`.
+
+### Snapshots (snapper)
+
+If `/` is btrfs, the script offers to set up [snapper](https://wiki.archlinux.org/title/Snapper) (default: yes):
+
+- `snap-pac` takes a snapshot before and after every pacman run, so any update or install can be undone
+- Snapshots are also taken hourly (5 kept) and daily (7 kept); pacman snapshots are capped at 10
+- On GRUB, `grub-btrfs` adds the snapshots to the boot menu, so you can boot one if an update breaks the system
+- A snapshot named "Before arch-package-installer" is taken before the main install
+- Only `/` is snapshotted, not `/home`
+- Timeshift is left out, since it would also manage btrfs snapshots
+
+If `/.snapshots` is already a separate subvolume (archinstall's btrfs layout does this), the script uses it, following the [Arch Wiki steps](https://wiki.archlinux.org/title/Snapper#Configuration_of_snapper_and_mount_point). If snapper already has a config for `/`, its settings are left alone.
+
+List snapshots with `snapper -c root list`. See the Arch Wiki for [restoring a snapshot](https://wiki.archlinux.org/title/Snapper#Restoring_/_to_its_previous_snapshot).
+
+### linux-zen kernel
+
+The script can install [linux-zen](https://wiki.archlinux.org/title/Kernel#Officially_supported_kernels), a kernel tuned for desktop responsiveness and gaming. It asks with a default of yes for the gaming profile and no for workstation.
+
+- The standard `linux` kernel stays installed as a fallback in the boot menu
+- **GRUB:** sets `GRUB_TOP_LEVEL` so linux-zen is first in the menu, then regenerates `grub.cfg`
+- **systemd-boot:** copies your standard kernel's entry to `arch-zen.conf` (same kernel options) and makes it the `default` in `loader.conf`
+- **Other boot loaders** (or unified kernel images): the kernel is installed, but you need to add its boot entry yourself
+- With an NVIDIA card, the driver switches to `nvidia-open-dkms` so it's built for both kernels
 
 ### Customising
 

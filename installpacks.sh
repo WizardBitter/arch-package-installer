@@ -39,6 +39,8 @@ MIRROR_COUNTRY=""
 COUNTRY_GIVEN=0
 APPLY_TWEAKS=1
 DETECT_HARDWARE=1
+USE_SNAPPER=""       # "" = ask, 1 = yes, 0 = no (only offered on btrfs)
+USE_ZEN=""           # "" = ask, 1 = yes, 0 = no
 
 # Hardware, filled in by detect_hardware
 CPU_VENDOR=""         # amd or intel
@@ -47,6 +49,8 @@ NVIDIA_SUPPORTED=1    # 0 = card too old for the current NVIDIA driver
 IS_LAPTOP=0
 HAS_BLUETOOTH=0
 KERNELS=()            # installed kernel packages, e.g. linux linux-lts
+BOOTLOADER=""         # grub, systemd-boot or other
+ROOT_FS=""            # filesystem type of /
 
 # Filled in while running
 NATIVE_PACKAGES=()
@@ -58,6 +62,7 @@ TEMP_DIR=""
 SUDO_KEEPALIVE_PID=""
 NEED_RELOGIN=0
 CHANGED_MKINITCPIO=0
+NEED_GRUB_MKCONFIG=0
 
 # Colours
 RED=$'\033[0;31m'
@@ -128,6 +133,10 @@ Options:
       --no-chaotic        don't add the Chaotic-AUR repository
       --no-hardware       don't install drivers/microcode for detected hardware
       --no-tweaks         don't change pacman/makepkg settings, zram or services
+      --snapper           set up snapper snapshots without asking (btrfs only)
+      --no-snapper        don't set up snapper snapshots
+      --zen               install the linux-zen kernel without asking
+      --no-zen            don't install the linux-zen kernel
   -y, --yes               don't ask anything; use defaults (needs --profile)
   -n, --dry-run           show what would be done, change nothing
   -h, --help              show this help
@@ -172,11 +181,21 @@ ask_yes_no() {
 # Copy a system file to <file>.bak-<timestamp> before changing it.
 backup_file() {
     local file=$1 backup="$1.bak-$RUN_STAMP"
-    if [[ ! -e $file || -e $backup ]]; then
+    if ! root_test -e "$file" || root_test -e "$backup"; then
         return 0   # nothing to back up, or already backed up during this run
     fi
     run sudo cp -a "$file" "$backup"
     log "Backed up $file to $backup"
+}
+
+# test(1) as root, because some files (e.g. on the EFI partition) are only
+# readable by root. Dry runs never use sudo, so they test as the user.
+root_test() {
+    if (( DRY_RUN )); then
+        test "$@"
+    else
+        sudo test "$@"
+    fi
 }
 
 # write_root_file PATH < content
@@ -192,7 +211,7 @@ write_root_file() {
         done <<<"$content"
         return 0
     fi
-    if [[ -f $path && "$(cat "$path")" == "$content" ]]; then
+    if root_test -f "$path" && [[ "$(sudo cat "$path")" == "$content" ]]; then
         return 0
     fi
     backup_file "$path"
@@ -251,6 +270,10 @@ parse_args() {
             --no-chaotic)    USE_CHAOTIC=0 ;;
             --no-hardware)   DETECT_HARDWARE=0 ;;
             --no-tweaks)     APPLY_TWEAKS=0 ;;
+            --snapper)       USE_SNAPPER=1 ;;
+            --no-snapper)    USE_SNAPPER=0 ;;
+            --zen)           USE_ZEN=1 ;;
+            --no-zen)        USE_ZEN=0 ;;
             -y|--yes)        ASSUME_YES=1 ;;
             -n|--dry-run)    DRY_RUN=1 ;;
             -h|--help)       usage; exit 0 ;;
@@ -372,6 +395,43 @@ choose_mirror_country() {
     MIRROR_COUNTRY=${MIRROR_COUNTRY//[[:space:]]/}
 }
 
+choose_snapper() {
+    ROOT_FS=$(findmnt -no FSTYPE / 2>/dev/null || true)
+    if [[ $ROOT_FS != btrfs ]]; then
+        if [[ $USE_SNAPPER == 1 ]]; then
+            warn "Snapper needs a btrfs root filesystem; / is ${ROOT_FS:-unknown}. Skipping snapshots."
+        fi
+        USE_SNAPPER=0
+        return 0
+    fi
+    if [[ -z $USE_SNAPPER ]]; then
+        if ask_yes_no "Your system uses btrfs. Set up automatic snapshots with snapper, so you can roll back a bad update?" y; then
+            USE_SNAPPER=1
+        else
+            USE_SNAPPER=0
+        fi
+    fi
+}
+
+choose_zen() {
+    if is_installed linux-zen; then
+        log "linux-zen is already installed"
+        USE_ZEN=0
+        return 0
+    fi
+    if [[ -z $USE_ZEN ]]; then
+        local default=n
+        if profile_includes_gaming; then
+            default=y
+        fi
+        if ask_yes_no "Install the linux-zen kernel (tuned for desktop responsiveness and gaming; the standard kernel stays as a fallback)?" "$default"; then
+            USE_ZEN=1
+        else
+            USE_ZEN=0
+        fi
+    fi
+}
+
 choose_chaotic() {
     if [[ -z $USE_CHAOTIC ]]; then
         if ask_yes_no "Add the Chaotic-AUR repository (ready-built AUR packages, so less compiling)?" y; then
@@ -442,6 +502,9 @@ detect_hardware() {
     if (( ${#KERNELS[@]} == 0 )); then
         KERNELS=(linux)
     fi
+    if (( USE_ZEN )); then
+        KERNELS+=(linux-zen)
+    fi
     mapfile -t KERNELS < <(printf '%s\n' "${KERNELS[@]}" | sort -u)
 }
 
@@ -488,13 +551,26 @@ hardware_packages() {
 # Package lists
 # --------------------------------------------------------------------------
 
-uses_grub() {
-    [[ -f /boot/grub/grub.cfg ]] || is_installed grub
+detect_bootloader() {
+    # systemd-boot reports itself in the LoaderInfo EFI variable.
+    local loader_info="$HW_ROOT/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+    if [[ -f $HW_ROOT/boot/grub/grub.cfg ]] || is_installed grub; then
+        BOOTLOADER=grub
+    elif [[ -r $loader_info ]] && tr -d '\0' <"$loader_info" | grep -q systemd-boot; then
+        BOOTLOADER=systemd-boot
+    else
+        BOOTLOADER=other
+    fi
 }
 
 load_packages() {
     local part
     local -a native=() flat=() tmp=()
+
+    if (( USE_ZEN )); then
+        mapfile -t tmp < <(read_list "$PROFILE_DIR/optional/zen-kernel.txt")
+        native+=("${tmp[@]}")
+    fi
 
     # Hardware packages go first so pacman uses the right Vulkan driver to
     # satisfy Steam's lib32-vulkan-driver dependency instead of guessing.
@@ -512,8 +588,13 @@ load_packages() {
         flat+=("${tmp[@]}")
     done
 
-    if uses_grub; then
+    if [[ $BOOTLOADER == grub ]]; then
         native+=(update-grub)
+    fi
+
+    if (( USE_SNAPPER )); then
+        # Timeshift and snapper would both manage btrfs snapshots; use one.
+        mapfile -t native < <(printf '%s\n' "${native[@]}" | grep -vx timeshift || true)
     fi
 
     mapfile -t NATIVE_PACKAGES  < <(printf '%s\n' "${native[@]}" | awk 'NF && !seen[$0]++')
@@ -557,6 +638,7 @@ show_hardware() {
     echo "${BOLD}Laptop:${NC}        $( (( IS_LAPTOP )) && echo yes || echo no )"
     echo "${BOLD}Bluetooth:${NC}     $( (( HAS_BLUETOOTH )) && echo yes || echo no )"
     echo "${BOLD}Kernels:${NC}       ${KERNELS[*]}"
+    echo "${BOLD}Boot loader:${NC}   $BOOTLOADER"
     if has_gpu nvidia && (( ! NVIDIA_SUPPORTED )); then
         warn "Your NVIDIA card is older than GTX 16xx / RTX 20xx, which the current NVIDIA driver no longer supports. No NVIDIA driver will be installed; see https://wiki.archlinux.org/title/NVIDIA for the legacy driver."
     fi
@@ -595,6 +677,23 @@ show_plan() {
         echo "${BOLD}Mirrors:${NC}       fastest HTTPS mirrors in ${MIRROR_COUNTRY:-any country}"
     fi
     echo "${BOLD}Chaotic-AUR:${NC}   $( (( USE_CHAOTIC )) && echo yes || echo no )"
+    if (( USE_ZEN )); then
+        echo "${BOLD}linux-zen:${NC}     install and make it the default boot entry (standard kernel kept as a fallback)"
+        if [[ $BOOTLOADER == other ]]; then
+            warn "Your boot loader wasn't recognised, so you'll need to add the linux-zen boot entry yourself."
+        fi
+    else
+        echo "${BOLD}linux-zen:${NC}     no"
+    fi
+    if (( USE_SNAPPER )); then
+        echo "${BOLD}Snapshots:${NC}     snapper on / before and after every pacman run, plus hourly (keep 5) and daily (keep 7)"
+        [[ $BOOTLOADER == grub ]] && echo "               snapshots appear in the GRUB menu (grub-btrfs)"
+        echo "               Timeshift is left out, since snapper manages snapshots"
+    elif [[ $ROOT_FS == btrfs ]]; then
+        echo "${BOLD}Snapshots:${NC}     no"
+    else
+        echo "${BOLD}Snapshots:${NC}     not available (/ is ${ROOT_FS:-unknown}, snapper needs btrfs)"
+    fi
     if profile_includes_gaming; then
         echo "${BOLD}multilib:${NC}      enabled (needed for Steam and 32-bit games)"
     fi
@@ -898,6 +997,188 @@ install_flatpaks() {
 }
 
 # --------------------------------------------------------------------------
+# Snapshots (snapper)
+# --------------------------------------------------------------------------
+
+# Create snapper's "root" config. Many installs (archinstall's btrfs layout,
+# for example) already mount a separate @snapshots subvolume at /.snapshots,
+# which stops snapper from creating its own. The Arch Wiki's fix: unmount it,
+# let snapper create the config, delete snapper's nested subvolume, and mount
+# the original back. (Arch Wiki: Snapper, "Configuration of snapper and mount
+# point".)
+create_root_snapper_config() {
+    if mountpoint -q /.snapshots; then
+        progress "/.snapshots is a separate subvolume; following the Arch Wiki steps to hand it to snapper..."
+        run sudo umount /.snapshots || return 1
+        if ! run sudo rmdir /.snapshots; then
+            run sudo mount /.snapshots
+            return 1
+        fi
+        if ! run sudo snapper -c root create-config /; then
+            run sudo mkdir -p /.snapshots
+            run sudo mount /.snapshots
+            return 1
+        fi
+        run sudo btrfs subvolume delete /.snapshots || return 1
+        run sudo mkdir /.snapshots || return 1
+        run sudo mount /.snapshots || return 1
+    elif [[ -e /.snapshots ]]; then
+        warn "/.snapshots already exists but isn't a mounted subvolume. Set snapper up by hand: https://wiki.archlinux.org/title/Snapper"
+        return 1
+    else
+        run sudo snapper -c root create-config / || return 1
+    fi
+    run sudo chmod 750 /.snapshots
+}
+
+setup_snapshots() {
+    if (( ! USE_SNAPPER )); then
+        return 0
+    fi
+    section_header "Setting up Snapshots (snapper)"
+
+    local -a pkgs
+    mapfile -t pkgs < <(read_list "$PROFILE_DIR/optional/snapper.txt")
+    if [[ $BOOTLOADER == grub ]]; then
+        pkgs+=(grub-btrfs inotify-tools)
+    fi
+    install_all "snapshot" pacman_install "${pkgs[@]}"
+    if (( ! DRY_RUN )) && ! is_installed snapper; then
+        error_log "snapper didn't install, so snapshots weren't set up"
+        return 0
+    fi
+
+    if root_test -f "$ETC_DIR/snapper/configs/root"; then
+        log "snapper already has a config for /; leaving its settings as they are"
+    else
+        if ! create_root_snapper_config; then
+            FAILED+=("snapper setup (see https://wiki.archlinux.org/title/Snapper)")
+            error_log "Couldn't create the snapper config for /"
+            return 0
+        fi
+        # Keep a bounded number of snapshots so they don't fill the disk.
+        run sudo snapper -c root set-config \
+            TIMELINE_CREATE=yes TIMELINE_CLEANUP=yes \
+            TIMELINE_LIMIT_HOURLY=5 TIMELINE_LIMIT_DAILY=7 TIMELINE_LIMIT_WEEKLY=0 \
+            TIMELINE_LIMIT_MONTHLY=0 TIMELINE_LIMIT_YEARLY=0 \
+            NUMBER_CLEANUP=yes NUMBER_LIMIT=10 NUMBER_LIMIT_IMPORTANT=10 \
+            "ALLOW_USERS=$USER_NAME" SYNC_ACL=yes
+        log "snapper config created for /"
+        enable_unit snapper-timeline.timer snapper
+        enable_unit snapper-cleanup.timer snapper
+    fi
+
+    if [[ $BOOTLOADER == grub ]]; then
+        enable_unit grub-btrfsd.service grub-btrfs
+        NEED_GRUB_MKCONFIG=1
+    fi
+
+    if run sudo snapper -c root create --cleanup-algorithm number --description "Before arch-package-installer"; then
+        log "Took a snapshot of the system before installing packages"
+    fi
+}
+
+# --------------------------------------------------------------------------
+# linux-zen boot entry
+# --------------------------------------------------------------------------
+
+set_grub_default_zen() {
+    local conf="$ETC_DIR/default/grub"
+    local line='GRUB_TOP_LEVEL="/boot/vmlinuz-linux-zen"'
+    if ! root_test -f "$conf"; then
+        warn "$conf not found; linux-zen will still be in the GRUB menu, but not first"
+        NEED_GRUB_MKCONFIG=1
+        return 0
+    fi
+    backup_file "$conf"
+    # GRUB_TOP_LEVEL puts this kernel first in the menu, making it the default.
+    if grep -qE '^#?GRUB_TOP_LEVEL=' "$conf"; then
+        run sudo sed -i -E "s|^#?GRUB_TOP_LEVEL=.*|$line|" "$conf"
+    elif (( DRY_RUN )); then
+        run sudo tee -a "$conf" "<<< $line"
+    else
+        printf '\n%s\n' "$line" | sudo tee -a "$conf" >/dev/null
+    fi
+    NEED_GRUB_MKCONFIG=1
+    log "linux-zen will be the default GRUB entry"
+}
+
+add_systemd_boot_zen_entry() {
+    if (( DRY_RUN )); then
+        echo "${BLUE}[dry-run]${NC} copy the standard kernel's systemd-boot entry to arch-zen.conf (pointing at linux-zen) and make it the default"
+        return 0
+    fi
+
+    local boot entries src content loader
+    boot=$(sudo bootctl --print-boot-path 2>/dev/null || true)
+    entries="$boot/loader/entries"
+    if [[ -z $boot ]] || ! sudo test -d "$entries"; then
+        warn "Couldn't find systemd-boot's entries folder; add a linux-zen entry yourself"
+        FAILED+=("linux-zen boot entry")
+        return 0
+    fi
+
+    if ! sudo test -f "$entries/arch-zen.conf"; then
+        # Copy the standard kernel's entry so the kernel options (root=,
+        # microcode, etc.) stay the same.
+        src=$(sudo find "$entries" -maxdepth 1 -name '*.conf' \
+                -exec grep -lE '^linux[[:space:]]+/vmlinuz-linux[[:space:]]*$' {} + 2>/dev/null |
+              grep -v fallback | head -n 1 || true)
+        if [[ -z $src ]]; then
+            warn "No systemd-boot entry for the standard kernel found (maybe you use unified kernel images); add a linux-zen entry yourself"
+            FAILED+=("linux-zen boot entry")
+            return 0
+        fi
+        content=$(sudo sed -E \
+            -e 's/^title.*/title   Arch Linux (linux-zen)/' \
+            -e 's#/vmlinuz-linux([[:space:]]*)$#/vmlinuz-linux-zen\1#' \
+            -e 's#/initramfs-linux\.img#/initramfs-linux-zen.img#' \
+            "$src")
+        write_root_file "$entries/arch-zen.conf" <<<"$content"
+    fi
+
+    loader="$boot/loader/loader.conf"
+    backup_file "$loader"
+    if sudo grep -qE '^default[[:space:]]' "$loader" 2>/dev/null; then
+        sudo sed -i -E 's/^default[[:space:]].*/default arch-zen.conf/' "$loader"
+    else
+        printf 'default arch-zen.conf\n' | sudo tee -a "$loader" >/dev/null
+    fi
+    log "linux-zen is the default systemd-boot entry (the standard kernel is still in the menu)"
+}
+
+configure_zen_boot() {
+    if (( ! USE_ZEN )); then
+        return 0
+    fi
+    if (( ! DRY_RUN )) && ! is_installed linux-zen; then
+        warn "linux-zen didn't install; boot entries left unchanged"
+        return 0
+    fi
+    section_header "Making linux-zen the Default Kernel"
+    case $BOOTLOADER in
+        grub)         set_grub_default_zen ;;
+        systemd-boot) add_systemd_boot_zen_entry ;;
+        *)
+            warn "Your boot loader wasn't recognised. Add an entry for /boot/vmlinuz-linux-zen with /boot/initramfs-linux-zen.img yourself."
+            FAILED+=("linux-zen boot entry (unrecognised boot loader)")
+            ;;
+    esac
+}
+
+update_grub_config() {
+    if (( ! NEED_GRUB_MKCONFIG )); then
+        return 0
+    fi
+    progress "Updating the GRUB menu..."
+    if run sudo grub-mkconfig -o /boot/grub/grub.cfg; then
+        log "GRUB menu updated"
+    else
+        FAILED+=("GRUB menu update (run: sudo grub-mkconfig -o /boot/grub/grub.cfg)")
+    fi
+}
+
+# --------------------------------------------------------------------------
 # System tweaks (after installing packages)
 # --------------------------------------------------------------------------
 
@@ -1067,6 +1348,19 @@ show_summary() {
     if has_gpu nvidia && (( ! NVIDIA_SUPPORTED )); then
         echo "  • Your NVIDIA card needs the legacy driver: https://wiki.archlinux.org/title/NVIDIA"
     fi
+    if (( USE_ZEN )); then
+        echo "  • linux-zen is the default kernel. If it ever won't boot, pick the standard"
+        echo "    \"Arch Linux\" entry in the boot menu. Check which is running with: uname -r"
+    fi
+    if (( USE_SNAPPER )); then
+        echo "  • Snapshots: list them with  snapper -c root list"
+        if [[ $BOOTLOADER == grub ]]; then
+            echo "    To undo a bad update, boot a snapshot from the GRUB menu, then see"
+        else
+            echo "    To undo a bad update, see"
+        fi
+        echo "    https://wiki.archlinux.org/title/Snapper#Restoring_/_to_its_previous_snapshot"
+    fi
     echo "  • Log: $LOG_FILE"
 
     if (( ${#FAILED[@]} )); then
@@ -1099,6 +1393,9 @@ main() {
     choose_aur_helper
     choose_mirror_country
     choose_chaotic
+    choose_snapper
+    choose_zen
+    detect_bootloader
     detect_hardware
     load_packages
     show_plan
@@ -1110,8 +1407,11 @@ main() {
     setup_chaotic_aur
     system_upgrade
     install_aur_helper
+    setup_snapshots
     install_native_packages
     install_flatpaks
+    configure_zen_boot
+    update_grub_config
     apply_system_tweaks
 
     if ! show_summary; then

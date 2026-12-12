@@ -1,23 +1,62 @@
-#!/bin/bash
+#!/usr/bin/env bash
+#
+# Arch Linux package installer with Gaming, Workstation and Both profiles.
+#
+# Package lists live in ./profiles/*.txt. Run this as your normal user (not
+# root); it asks for sudo when it needs it.
+#
+# Run ./installpacks.sh --help for options.
 
-# Script configuration
-LOG_FILE="/tmp/installpacks.log"
-ERROR_LOG="/tmp/installpacks_error.log"
-TEMP_DIR="/tmp/installpacks"
+set -Eeuo pipefail
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-MAGENTA='\033[0;35m'
-CYAN='\033[0;36m'
-BOLD='\033[1m'
-NC='\033[0m' # No Color
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
 
-# ASCII Art
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROFILE_DIR="$SCRIPT_DIR/profiles"
+RUN_STAMP="$(date '+%Y%m%d-%H%M%S')"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/arch-package-installer"
+LOG_FILE="$LOG_DIR/install-$RUN_STAMP.log"
+MIN_FREE_GB=10
+PACMAN_CONF="${PACMAN_CONF:-/etc/pacman.conf}"
+MIRRORLIST="${MIRRORLIST:-/etc/pacman.d/mirrorlist}"
+
+# Options, set by flags or by prompts
+PROFILE=""
+AUR_HELPER=""
+ASSUME_YES=0
+DRY_RUN=0
+SKIP_MIRRORS=0
+USE_CHAOTIC=""        # "" = ask, 1 = yes, 0 = no
+MIRROR_COUNTRY=""
+COUNTRY_GIVEN=0
+
+# Filled in while running
+NATIVE_PACKAGES=()
+FLATPAK_PACKAGES=()
+REPO_PACKAGES=()
+AUR_PACKAGES=()
+FAILED=()
+TEMP_DIR=""
+SUDO_KEEPALIVE_PID=""
+
+# Colours
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[1;33m'
+BLUE=$'\033[0;34m'
+MAGENTA=$'\033[0;35m'
+CYAN=$'\033[0;36m'
+BOLD=$'\033[1m'
+NC=$'\033[0m'
+
+# --------------------------------------------------------------------------
+# Output helpers
+# --------------------------------------------------------------------------
+
 print_header() {
-    echo -e "${CYAN}"
+    echo "${CYAN}"
     echo "╔════════════════════════════════════════════════════════════════════════════╗"
     echo "║                                                                            ║"
     echo "║        ██╗███╗   ██╗███████╗████████╗ █████╗ ██╗     ██╗                   ║"
@@ -31,504 +70,636 @@ print_header() {
     echo "║                            Arch Linux                                      ║"
     echo "║                                                                            ║"
     echo "╚════════════════════════════════════════════════════════════════════════════╝"
-    echo -e "${NC}"
+    echo "${NC}"
 }
 
-# Function to log messages with a fancy format
-log() {
-    echo -e "${GREEN}[${BOLD}✓${NC}] ${GREEN}$1${NC}"
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
-}
+log()      { echo "${GREEN}[${BOLD}✓${NC}${GREEN}] $*${NC}"; }
+progress() { echo "${YELLOW}[${BOLD}⟳${NC}${YELLOW}] $*${NC}"; }
+warn()     { echo "${YELLOW}[${BOLD}!${NC}${YELLOW}] $*${NC}"; }
+error_log(){ echo "${RED}[${BOLD}✗${NC}${RED}] ERROR: $*${NC}" >&2; }
 
-# Function to log errors with a fancy format
-error_log() {
-    echo -e "${RED}[${BOLD}✗${NC}] ${RED}ERROR: $1${NC}"
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: $1" >> "$ERROR_LOG"
-}
-
-# Function to show progress with a fancy format
-progress() {
-    echo -e "${YELLOW}[${BOLD}⟳${NC}] ${YELLOW}$1${NC}"
-}
-
-# Function to show section headers
-section_header() {
-    echo -e "\n${MAGENTA}${BOLD}════════════════════════════════════════════════════════════════════════════${NC}"
-    echo -e "${MAGENTA}${BOLD}  $1${NC}"# Gaming packages to install
-GAMING_PACKAGES=(
-    "alsa-lib" "alsa-plugins" "dosbox" "fontconfig" "gamemode" "gamescope" "giflib" "glfw" "gnutls" "goverlay"
-    "gst-plugin-pipewire" "gst-plugin-va" "gst-plugins-bad" "gst-plugins-bad-libs" "gst-plugins-base"
-    "gst-plugins-base-libs" "gst-plugins-good" "gst-plugins-ugly" "gtk2" "gtk2+extra" "gtk3" "libgcrypt"
-    "libgpg-error" "libjpeg-turbo" "libldap" "libpng" "libpulse" "libva" "libva-mesa-driver" "libxcomposite"
-    "libxinerama" "libxslt" "mangohud" "mpg123" "ncurses" "ocl-icd" "openal" "opencl-icd-loader"
-    "sqlite" "steam" "ttf-liberation" "v4l-utils" "vkd3d" "vulkan-icd-loader" "wine-gecko"
-    "wine-mono" "wine-nine" "wine" "winetricks" "wqy-zenhei"
-    "lib32-alsa-lib" "lib32-alsa-plugins" "lib32-fontconfig" "lib32-giflib"
-    "lib32-gnutls" "lib32-gst-plugins-base-libs" "lib32-gst-plugins-good" "lib32-gtk3" "lib32-libgcrypt"
-    "lib32-libgpg-error" "lib32-libjpeg-turbo" "lib32-libldap" "lib32-libpng" "lib32-libpulse" "lib32-libva"
-    "lib32-libva-mesa-driver" "lib32-libxcomposite" "lib32-libxinerama" "lib32-libxslt" "lib32-mangohud" "lib32-mpg123"
-    "lib32-ncurses" "lib32-ocl-icd" "lib32-openal" "lib32-sqlite" "lib32-v4l-utils" "lib32-vkd3d" "lib32-vulkan-icd-loader"
-    "dxvk-bin" "proton-ge-custom" "protontricks" "protonup-qt" "duckstation"
-)
-
-# Flatpak gaming packages to install
-FLATPAK_GAMING_PACKAGES=(
-    "com.github.Rosalie241.RMG" "com.heroicgameslauncher.hgl"
-    "org.DolphinEmu.dolphin-emu" "org.ppsspp.PPSSPP" "net.davidotek.pupgui2" "app.xemu.xemu"
-    "net.pcsx2.PCSX2" "com.vysp3r.ProtonPlus" "io.github.ryubing.Ryujinx" "net.rpcs3.RPCS3" "io.mgba.mGBA" "net.shadps4.shadPS4"
-)
-    echo -e "${MAGENTA}${BOLD}════════════════════════════════════════════════════════════════════════════${NC}\n"
-}
-
-# Function to handle errors
-error_exit() {
-    error_log "$1"
-    echo -e "\n${RED}${BOLD}Installation failed! Check the error log for details.${NC}"
+die() {
+    error_log "$*"
+    echo "${RED}${BOLD}Installation stopped. Full log: $LOG_FILE${NC}" >&2
     exit 1
 }
 
-# Function to check if a command exists
-command_exists() {
-    command -v "$1" >/dev/null 2>&1
+section_header() {
+    echo
+    echo "${MAGENTA}${BOLD}════════════════════════════════════════════════════════════════════════════${NC}"
+    echo "${MAGENTA}${BOLD}  $1${NC}"
+    echo "${MAGENTA}${BOLD}════════════════════════════════════════════════════════════════════════════${NC}"
+    echo
 }
 
-# Function to create temporary directory
-setup_temp_dir() {
-    mkdir -p "$TEMP_DIR"
-    trap 'rm -rf "$TEMP_DIR"' EXIT
+usage() {
+    cat <<EOF
+Usage: ./installpacks.sh [options]
+
+Installs packages for a new Arch Linux system from the lists in profiles/.
+
+Options:
+  -p, --profile NAME      gaming, workstation or both (asked if not given)
+  -a, --aur-helper NAME   paru or yay (default: the one already installed,
+                          otherwise asked; paru with --yes)
+  -c, --country CODES     countries for the mirror list, e.g. US or US,CA
+                          (default: asked; worldwide with --yes)
+      --no-mirrors        don't update the mirror list with reflector
+      --chaotic           add the Chaotic-AUR repository without asking
+      --no-chaotic        don't add the Chaotic-AUR repository
+  -y, --yes               don't ask anything; use defaults (needs --profile)
+  -n, --dry-run           show what would be done, change nothing
+  -h, --help              show this help
+
+Examples:
+  ./installpacks.sh
+  ./installpacks.sh --profile both --country US --yes
+  ./installpacks.sh --profile gaming --dry-run
+EOF
 }
 
-# Function to prompt user for AUR helper choice
-select_aur_helper() {
-    echo -e "\n\033[1;36mWhich AUR helper would you like to install?\033[0m"
-    echo -e "\033[1;33m1) paru\033[0m"
-    echo -e "\033[1;33m2) yay\033[0m"
-    echo -e "\033[1;32m--------------------------------\033[0m"
-    read -p "$'\033[1;34mEnter your choice (1 or 2): \033[0m'" choice
+# --------------------------------------------------------------------------
+# General helpers
+# --------------------------------------------------------------------------
 
-    case $choice in
-        1)
-            install_paru
-            ;;
-        2)
-            install_yay
-            ;;
-        *)
-            error_exit "Invalid choice. Please select 1 for paru or 2 for yay."
-            ;;
+command_exists() { command -v "$1" >/dev/null 2>&1; }
+
+# Run a command, or only print it in dry-run mode.
+run() {
+    if (( DRY_RUN )); then
+        echo "${BLUE}[dry-run]${NC} $*"
+        return 0
+    fi
+    "$@"
+}
+
+# ask_yes_no "Question?" y|n   -> returns 0 for yes. Uses the default with --yes.
+ask_yes_no() {
+    local question=$1 default=$2 hint reply
+    if (( ASSUME_YES )); then
+        [[ $default == y ]]
+        return
+    fi
+    if [[ $default == y ]]; then hint="[Y/n]"; else hint="[y/N]"; fi
+    read -rp "${CYAN}${question} ${hint} ${NC}" reply
+    reply=${reply:-$default}
+    [[ $reply =~ ^[Yy] ]]
+}
+
+# Copy a system file to <file>.bak-<timestamp> before changing it.
+backup_file() {
+    local file=$1 backup="$1.bak-$RUN_STAMP"
+    if [[ -e $backup ]]; then
+        return 0   # already backed up during this run
+    fi
+    run sudo cp -a "$file" "$backup"
+    log "Backed up $file to $backup"
+}
+
+# Print the package names in a list file: comments and blank lines removed.
+read_list() {
+    local file=$1
+    [[ -f $file ]] || return 0
+    sed -e 's/#.*//' -e 's/[[:space:]]//g' "$file" | grep -v '^$' || true
+}
+
+cleanup() {
+    if [[ -n $SUDO_KEEPALIVE_PID ]]; then
+        kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    fi
+    if [[ -n $TEMP_DIR ]]; then
+        rm -rf "$TEMP_DIR"
+    fi
+}
+
+on_error() {
+    error_log "Command failed (line $1): $2"
+}
+
+# Ask for the sudo password once and keep it fresh until the script ends.
+start_sudo_keepalive() {
+    (( DRY_RUN )) && return 0
+    sudo -v || die "sudo authentication failed"
+    (
+        while kill -0 "$$" 2>/dev/null; do
+            sudo -n true
+            sleep 50
+        done
+    ) >/dev/null 2>&1 &
+    SUDO_KEEPALIVE_PID=$!
+}
+
+# --------------------------------------------------------------------------
+# Option parsing
+# --------------------------------------------------------------------------
+
+parse_args() {
+    while (( $# )); do
+        case $1 in
+            -p|--profile)    PROFILE=${2:-}; shift ;;
+            -a|--aur-helper) AUR_HELPER=${2:-}; shift ;;
+            -c|--country)    MIRROR_COUNTRY=${2:-}; COUNTRY_GIVEN=1; shift ;;
+            --no-mirrors)    SKIP_MIRRORS=1 ;;
+            --chaotic)       USE_CHAOTIC=1 ;;
+            --no-chaotic)    USE_CHAOTIC=0 ;;
+            -y|--yes)        ASSUME_YES=1 ;;
+            -n|--dry-run)    DRY_RUN=1 ;;
+            -h|--help)       usage; exit 0 ;;
+            *)               usage; echo; echo "Unknown option: $1" >&2; exit 2 ;;
+        esac
+        shift
+    done
+
+    if [[ -n $PROFILE && ! $PROFILE =~ ^(gaming|workstation|both)$ ]]; then
+        echo "Unknown profile '$PROFILE'. Use gaming, workstation or both." >&2
+        exit 2
+    fi
+    if [[ -n $AUR_HELPER && ! $AUR_HELPER =~ ^(paru|yay)$ ]]; then
+        echo "Unknown AUR helper '$AUR_HELPER'. Use paru or yay." >&2
+        exit 2
+    fi
+    if (( ASSUME_YES )) && [[ -z $PROFILE ]]; then
+        echo "--yes needs --profile so the script knows what to install." >&2
+        exit 2
+    fi
+}
+
+# --------------------------------------------------------------------------
+# Checks and choices
+# --------------------------------------------------------------------------
+
+check_system_requirements() {
+    if (( EUID == 0 )); then
+        die "Run this script as your normal user, not as root or with sudo. It asks for sudo itself; AUR packages can't be built as root."
+    fi
+    command_exists pacman || die "This script needs Arch Linux or an Arch-based distribution (pacman not found)"
+    command_exists sudo   || die "sudo is required but not installed"
+    command_exists curl   || die "curl is required but not installed"
+    [[ -d $PROFILE_DIR ]] || die "Profile folder not found: $PROFILE_DIR"
+
+    local free_gb
+    free_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+    if (( free_gb < MIN_FREE_GB )); then
+        die "Not enough disk space: ${free_gb}GB free on /, at least ${MIN_FREE_GB}GB needed"
+    fi
+    log "Disk space: ${free_gb}GB free"
+
+    if ! curl -fsS --max-time 15 -o /dev/null https://archlinux.org; then
+        die "No internet connection (couldn't reach archlinux.org)"
+    fi
+    log "Internet connection OK"
+}
+
+choose_profile() {
+    if [[ -z $PROFILE ]]; then
+        echo "${CYAN}${BOLD}What will this computer be used for?${NC}"
+        echo "${YELLOW}  1) Gaming${NC}       Steam, Wine, Proton tools, emulators"
+        echo "${YELLOW}  2) Workstation${NC}  development tools, containers, virtual machines, office"
+        echo "${YELLOW}  3) Both${NC}"
+        local choice
+        while true; do
+            read -rp "${BLUE}Enter 1, 2 or 3: ${NC}" choice
+            case $choice in
+                1) PROFILE=gaming; break ;;
+                2) PROFILE=workstation; break ;;
+                3) PROFILE=both; break ;;
+                *) warn "Please enter 1, 2 or 3." ;;
+            esac
+        done
+    fi
+    log "Profile: $PROFILE"
+}
+
+profile_includes_gaming() { [[ $PROFILE == gaming || $PROFILE == both ]]; }
+
+profile_parts() {
+    case $PROFILE in
+        gaming)      echo "base gaming" ;;
+        workstation) echo "base workstation" ;;
+        both)        echo "base gaming workstation" ;;
     esac
 }
 
-# Function to install paru
-install_paru() {
-    if command_exists paru; then
-        log "paru is already installed"
-        return 0
-    fi
-
-    log "Installing paru (AUR helper)..."
-
-    # Install required dependencies
-    log "Installing dependencies..."
-    if ! sudo pacman -S --needed --noconfirm base-devel git; then
-        error_exit "Failed to install dependencies for paru"
-    fi
-
-    # Clone and install paru
-    log "Cloning paru repository..."
-    if ! git clone https://aur.archlinux.org/paru.git "$TEMP_DIR/paru"; then
-        error_exit "Failed to clone paru repository"
-    fi
-
-    cd "$TEMP_DIR/paru" || error_exit "Failed to change to paru directory"
-
-    log "Building and installing paru..."
-    if ! makepkg -si --noconfirm; then
-        error_exit "Failed to build and install paru"
-    fi
-
-    # Verify installation
-    if ! command_exists paru; then
-        error_exit "paru installation failed verification"
-    fi
-
-    log "paru has been installed successfully!"
-}
-
-# Function to install yay
-install_yay() {
-    if command_exists yay; then
-        log "yay is already installed"
-        return 0
-    fi
-
-    log "Installing yay (AUR helper)..."
-
-    # Install required dependencies
-    log "Installing dependencies..."
-    if ! sudo pacman -S --needed --noconfirm base-devel git; then
-        error_exit "Failed to install dependencies for yay"
-    fi
-
-    # Create temp dir and ensure cleanup
-    TEMP_DIR="$(mktemp -d)"
-    trap "rm -rf '$TEMP_DIR'" EXIT
-
-    # Clone yay
-    log "Cloning yay repository..."
-    if ! git clone https://aur.archlinux.org/yay.git "$TEMP_DIR/yay"; then
-        error_exit "Failed to clone yay repository"
-    fi
-
-    # Build and install
-    (
-        cd "$TEMP_DIR/yay" || error_exit "Failed to change to yay directory"
-        log "Building and installing yay..."
-        if ! makepkg -si --noconfirm; then
-            error_exit "Failed to build and install yay"
-        fi
-    )
-
-    # Verify installation
-    if ! command_exists yay; then
-        error_exit "yay installation failed verification"
-    fi
-
-    log "yay has been installed successfully!"
-}
-
-# Function to check system requirements
-check_system_requirements() {
-    log "Checking system requirements..."
-    
-    if ! command_exists pacman; then
-        error_exit "This script requires Arch Linux or an Arch-based distribution"
-    fi
-
-    if ! command_exists sudo; then
-        error_exit "sudo is required but not installed"
-    fi
-
-    # Check for sufficient disk space (at least 10GB free)
-    local free_space=$(df -BG / | awk 'NR==2 {print $4}' | sed 's/G//')
-    if [ "$free_space" -lt 10 ]; then
-        error_exit "Insufficient disk space. At least 10GB free space is required."
-    fi
-}
-
-# Function to set up mirrors
-setup_mirrors() {
-    section_header "Setting up Package Mirrors"
-    
-    # Check if reflector is installed
-    if ! command_exists reflector; then
-        log "Installing reflector..."
-        if ! sudo pacman -S --noconfirm reflector; then
-            error_exit "Failed to install reflector"
-        fi
-    fi
-
-    # Backup current mirrorlist
-    log "Backing up current mirrorlist..."
-    if ! sudo cp /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.backup; then
-        error_exit "Failed to backup mirrorlist"
-    fi
-
-    # Get country code
-    log "Detecting country..."
-    COUNTRY=$(curl -s https://ipapi.co/country_code/)
-    if [ -z "$COUNTRY" ]; then
-        COUNTRY="US"  # Default to US if detection fails
-    fi
-
-    log "Detected country: $COUNTRY"
-
-    # Update mirrors using reflector
-    log "Updating mirrors..."
-    if ! sudo reflector \
-        --country "$COUNTRY" \
-        --age 12 \
-        --sort rate \
-        --protocol https \
-        --latest 20 \
-        --save /etc/pacman.d/mirrorlist; then
-        error_exit "Failed to update mirrors"
-    fi
-
-    # Verify the new mirrorlist
-    if [ -s /etc/pacman.d/mirrorlist ]; then
-        log "Mirrorlist updated successfully!"
-        log "New mirrorlist location: /etc/pacman.d/mirrorlist"
-        log "Backup location: /etc/pacman.d/mirrorlist.backup"
-        
-        # Show the first few mirrors
-        echo -e "\n${BLUE}Top mirrors:${NC}"
-        head -n 15 /etc/pacman.d/mirrorlist
-    else
-        error_exit "Failed to update mirrorlist"
-    fi
-}
-
-# Function to set up Chaotic-AUR repository
-setup_chaotic_aur() {
-    section_header "Setting up Chaotic-AUR Repository"
-    
-    if ! grep -q "\[chaotic-aur\]" /etc/pacman.conf; then
-        progress "Adding The Chaotic-AUR Repository..."
-        
-        # Receive and locally sign the key
-        progress "Receiving repository key..."
-        if ! sudo pacman-key --recv-key 3056513887B78AEB --keyserver keyserver.ubuntu.com; then
-            error_exit "Failed to receive Chaotic-AUR repository key"
-        fi
-        log "Repository key received successfully"
-        
-        progress "Signing repository key locally..."
-        if ! sudo pacman-key --lsign-key 3056513887B78AEB; then
-            error_exit "Failed to locally sign Chaotic-AUR repository key"
-        fi
-        log "Repository key signed successfully"
-        
-        # Install the keyring and mirrorlist
-        progress "Installing Chaotic-AUR keyring package..."
-        if ! sudo pacman -U --noconfirm 'https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst'; then
-            error_exit "Failed to install Chaotic-AUR keyring package"
-        fi
-        log "Keyring package installed successfully"
-        
-        progress "Installing Chaotic-AUR mirrorlist package..."
-        if ! sudo pacman -U --noconfirm 'https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst'; then
-            error_exit "Failed to install Chaotic-AUR mirrorlist package"
-        fi
-        log "Mirrorlist package installed successfully"
-        
-        # Add repository to pacman.conf
-        progress "Adding repository to pacman configuration..."
-        if ! echo -e '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist' | sudo tee -a /etc/pacman.conf; then
-            error_exit "Failed to add Chaotic-AUR repository to pacman.conf"
-        fi
-        
-        # Verify the repository was added correctly
-        if ! grep -q "\[chaotic-aur\]" /etc/pacman.conf; then
-            error_exit "Failed to verify Chaotic-AUR repository addition"
-        fi
-
-        # Update package database with new mirrors
-        log "Updating package database..."
-        if ! sudo pacman -Syy; then
-            error_exit "Failed to update package database"
-        fi
-        
-        echo -e "\n${GREEN}${BOLD}✓ Chaotic-AUR Repository Setup Complete!${NC}"
-        echo -e "${BLUE}Repository details:${NC}"
-        echo -e "  ${CYAN}•${NC} Repository: ${YELLOW}chaotic-aur${NC}"
-        echo -e "  ${CYAN}•${NC} Mirrorlist: ${YELLOW}/etc/pacman.d/chaotic-mirrorlist${NC}"
-        echo -e "  ${CYAN}•${NC} Configuration: ${YELLOW}/etc/pacman.conf${NC}\n"
-    else
-        echo -e "${GREEN}${BOLD}✓ Chaotic-AUR Repository already configured${NC}"
-        echo -e "${BLUE}Current configuration:${NC}"
-        echo -e "  ${CYAN}•${NC} Repository: ${YELLOW}chaotic-aur${NC}"
-        echo -e "  ${CYAN}•${NC} Mirrorlist: ${YELLOW}/etc/pacman.d/chaotic-mirrorlist${NC}\n"
-    fi
-}
-
-# Pacman packages to install
-PACMAN_PACKAGES=(
-    "7zip" "awesome-terminal-fonts" "firefox" "firefox-ublock-origin" "gparted" "btop" "cava"
-    "cronie" "fastfetch" "flatpak" "flatseal" "geany"
-    "ghostty" "htop" "vlc" "neofetch" "nmap" "nvtop" "octopi"
-    "oh-my-posh-bin" "terminus-font" "timeshift" "tree" "ttf-fira-code" "fzf"
-    "ttf-hack-nerd" "ttf-jetbrains-mono-nerd" "ttf-liberation" 
-    "ttf-ubuntu-font-family" "unrar" "windsurf" "unzip" "update-grub"
-    "yt-dlp" "tar" "rsync"
-)
-
-# Flatpak packages to install
-FLATPAK_PACKAGES=(
-    "com.spotify.Client" "com.usebottles.bottles"
-    "dev.bragefuglseth.Keypunch" "dev.vencord.Vesktop"
-    "io.github.flattool.Warehouse" "io.github.giantpinkrobots.flatsweep"
-    "io.gitlab.theevilskeleton.Upscaler" "io.missioncenter.MissionCenter"
-    "md.obsidian.Obsidian" "org.localsend.localsend_app"
-)
-
-# Gaming packages to install
-GAMING_PACKAGES=(
-    "alsa-lib" "alsa-plugins" "dosbox" "fontconfig" "gamemode" "gamescope" "giflib" "glfw" "gnutls" "goverlay"
-    "gst-plugin-pipewire" "gst-plugin-va" "gst-plugins-bad" "gst-plugins-bad-libs" "gst-plugins-base"
-    "gst-plugins-base-libs" "gst-plugins-good" "gst-plugins-ugly" "gtk2" "gtk2+extra" "gtk3" "libgcrypt"
-    "libgpg-error" "libjpeg-turbo" "libldap" "libpng" "libpulse" "libva" "libva-mesa-driver" "libxcomposite"
-    "libxinerama" "libxslt" "mangohud" "mpg123" "ncurses" "ocl-icd" "openal" "opencl-icd-loader"
-    "sqlite" "steam" "ttf-liberation" "v4l-utils" "vkd3d" "vulkan-icd-loader" "wine-gecko"
-    "wine-mono" "wine-nine" "wine" "winetricks" "wqy-zenhei"
-    "lib32-alsa-lib" "lib32-alsa-plugins" "lib32-fontconfig" "lib32-giflib"
-    "lib32-gnutls" "lib32-gst-plugins-base-libs" "lib32-gst-plugins-good" "lib32-gtk3" "lib32-libgcrypt"
-    "lib32-libgpg-error" "lib32-libjpeg-turbo" "lib32-libldap" "lib32-libpng" "lib32-libpulse" "lib32-libva"
-    "lib32-libva-mesa-driver" "lib32-libxcomposite" "lib32-libxinerama" "lib32-libxslt" "lib32-mangohud" "lib32-mpg123"
-    "lib32-ncurses" "lib32-ocl-icd" "lib32-openal" "lib32-sqlite" "lib32-v4l-utils" "lib32-vkd3d" "lib32-vulkan-icd-loader"
-    "dxvk-bin" "proton-ge-custom" "protontricks" "protonup-qt" "libretro-swanstation-git"
-)
-
-# Flatpak gaming packages to install
-FLATPAK_GAMING_PACKAGES=(
-    "com.github.Rosalie241.RMG" "com.heroicgameslauncher.hgl"
-    "org.DolphinEmu.dolphin-emu" "org.ppsspp.PPSSPP" "net.davidotek.pupgui2" "app.xemu.xemu"
-    "net.pcsx2.PCSX2" "com.vysp3r.ProtonPlus" "io.github.ryubing.Ryujinx" "net.rpcs3.RPCS3" "io.mgba.mGBA" "net.shadps4.shadPS4"
-)
-
-# Function to detect available AUR helper
-get_aur_helper() {
-    if command_exists paru; then
-        echo "paru"
-    elif command_exists yay; then
-        echo "yay"
-    else
-        error_exit "No AUR helper (paru or yay) is installed. Please install one first."
-    fi
-}
-
-# Function to install Pacman/AUR packages
-install_pacman_packages() {
-    progress "Updating package database..."
-    if ! sudo pacman -Syu --noconfirm; then
-        error_exit "Failed to update package database"
-    fi
-
-    progress "Installing Pacman/AUR packages..."
-    for package in "${PACMAN_PACKAGES[@]}"; do
-        log "Installing $package..."
-        if ! sudo pacman -S --needed --noconfirm "$package"; then
-            log "Trying to install $package from AUR..."
-            if ! "$AUR_HELPER" -S --noconfirm "$package"; then
-                error_log "Failed to install $package"
-            fi
-        fi
-    done
-}
-
-# Function to install Flatpak packages
-install_flatpaks() {
-    if ! command_exists flatpak; then
-        error_exit "Flatpak is not installed"
-    fi
-
-    progress "Setting up Flatpak..."
-    if ! flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo; then
-        error_exit "Failed to add Flatpak remote"
-    fi
-
-    progress "Installing Flatpak packages..."
-    for package in "${FLATPAK_PACKAGES[@]}"; do
-        log "Installing $package..."
-        if ! flatpak install -y flathub "$package"; then
-            error_log "Failed to install $package"
-        fi
-    done
-}
-
-# Function to handle gaming package selection
-select_gaming_packages() {
-    echo -e "\n${CYAN}${BOLD}Gaming Package Selection${NC}"
-    echo -e "${YELLOW}Would you like to install gaming packages? (y/n)${NC}"
-    read -r response
-    
-    if [[ "$response" =~ ^[Yy]$ ]]; then
-        section_header "Installing Gaming Packages"
-        
-        # Install regular gaming packages
-        progress "Installing system gaming packages..."
-        for package in "${GAMING_PACKAGES[@]}"; do
-            log "Installing $package..."
-            if ! sudo pacman -S --needed --noconfirm "$package"; then
-                log "Trying to install $package from AUR..."
-                if ! "$AUR_HELPER" -S --noconfirm "$package"; then
-                    error_log "Failed to install $package"
-                fi
-            fi
-        done
-
-        # Install Flatpak gaming packages
-        progress "Installing Flatpak gaming applications..."
-        for package in "${FLATPAK_GAMING_PACKAGES[@]}"; do
-            log "Installing $package..."
-            if ! flatpak install -y flathub "$package"; then
-                error_log "Failed to install $package"
-            fi
-        done
-    fi
-}
-
-# Function to show summary
-show_summary() {
-    log "Installation Summary:"
-    log "Log file: $LOG_FILE"
-    log "Error log: $ERROR_LOG"
-    
-    if [ -f "$ERROR_LOG" ]; then
-        local error_count=$(wc -l < "$ERROR_LOG")
-        if [ "$error_count" -gt 0 ]; then
-            log "There were $error_count errors during installation. Check $ERROR_LOG for details."
+choose_aur_helper() {
+    if [[ -z $AUR_HELPER ]]; then
+        if command_exists paru; then
+            AUR_HELPER=paru
+        elif command_exists yay; then
+            AUR_HELPER=yay
+        elif (( ASSUME_YES )); then
+            AUR_HELPER=paru
         else
-            log "Installation completed successfully with no errors!"
+            echo "${CYAN}${BOLD}Which AUR helper would you like to use?${NC}"
+            echo "${YELLOW}  1) paru${NC}"
+            echo "${YELLOW}  2) yay${NC}"
+            local choice
+            while true; do
+                read -rp "${BLUE}Enter 1 or 2: ${NC}" choice
+                case $choice in
+                    1) AUR_HELPER=paru; break ;;
+                    2) AUR_HELPER=yay; break ;;
+                    *) warn "Please enter 1 or 2." ;;
+                esac
+            done
+        fi
+    fi
+    log "AUR helper: $AUR_HELPER"
+}
+
+choose_mirror_country() {
+    (( SKIP_MIRRORS )) && return 0
+    if (( ! COUNTRY_GIVEN && ! ASSUME_YES )); then
+        echo "${CYAN}Which country (or countries) should mirrors come from?${NC}"
+        echo "Use country codes such as US or US,CA. Leave blank to pick the fastest mirrors worldwide."
+        read -rp "${BLUE}Country: ${NC}" MIRROR_COUNTRY
+    fi
+    MIRROR_COUNTRY=${MIRROR_COUNTRY//[[:space:]]/}
+}
+
+choose_chaotic() {
+    if [[ -z $USE_CHAOTIC ]]; then
+        if ask_yes_no "Add the Chaotic-AUR repository (ready-built AUR packages, so less compiling)?" y; then
+            USE_CHAOTIC=1
+        else
+            USE_CHAOTIC=0
         fi
     fi
 }
 
-# Main execution
-clear
-print_header
+# --------------------------------------------------------------------------
+# Package lists
+# --------------------------------------------------------------------------
 
-# Initialize logging
-touch "$LOG_FILE" "$ERROR_LOG"
-chmod 644 "$LOG_FILE" "$ERROR_LOG"
+uses_grub() {
+    [[ -f /boot/grub/grub.cfg ]] || pacman -Qq grub >/dev/null 2>&1
+}
 
-# Setup temporary directory
-setup_temp_dir
+# Vulkan drivers for the graphics cards in this machine. Read from /sys so it
+# works before pciutils (lspci) is installed.
+gpu_packages() {
+    local vendor_file vendor
+    local amd=0 intel=0 nvidia=0
+    for vendor_file in /sys/class/drm/card*/device/vendor; do
+        [[ -r $vendor_file ]] || continue
+        vendor=$(<"$vendor_file")
+        case $vendor in
+            0x1002) amd=1 ;;
+            0x8086) intel=1 ;;
+            0x10de) nvidia=1 ;;
+        esac
+    done
+    if (( amd )); then
+        echo vulkan-radeon
+        echo lib32-vulkan-radeon
+    fi
+    if (( intel )); then
+        echo vulkan-intel
+        echo lib32-vulkan-intel
+    fi
+    if (( nvidia )); then
+        if pacman -Qq nvidia-utils >/dev/null 2>&1; then
+            echo lib32-nvidia-utils
+        else
+            warn "NVIDIA card found, but the NVIDIA driver isn't installed. Install it first (see https://wiki.archlinux.org/title/NVIDIA), then run this script again so Steam uses the right Vulkan driver." >&2
+        fi
+    fi
+}
 
-# Check system requirements
-section_header "Checking System Requirements"
-check_system_requirements
+load_packages() {
+    local part
+    local -a native=() flat=() tmp=()
 
-# Set up mirrors
-setup_mirrors
+    for part in $(profile_parts); do
+        mapfile -t tmp < <(read_list "$PROFILE_DIR/$part.txt")
+        native+=("${tmp[@]}")
+        mapfile -t tmp < <(read_list "$PROFILE_DIR/$part-flatpak.txt")
+        flat+=("${tmp[@]}")
+    done
 
-# Install AUR helper
-section_header "Installing AUR Helper"
-select_aur_helper
+    if profile_includes_gaming; then
+        # Listed before Steam so pacman uses these to satisfy Steam's
+        # lib32-vulkan-driver dependency instead of picking one at random.
+        mapfile -t tmp < <(gpu_packages)
+        native=("${tmp[@]}" "${native[@]}")
+    fi
 
-# Install Chaotic-AUR repository
-section_header "Installing Chaotic-AUR Repository"
-setup_chaotic_aur
+    if uses_grub; then
+        native+=(update-grub)
+    fi
 
-# Detect AUR helper
-AUR_HELPER=$(get_aur_helper)
+    mapfile -t NATIVE_PACKAGES  < <(printf '%s\n' "${native[@]}" | awk 'NF && !seen[$0]++')
+    mapfile -t FLATPAK_PACKAGES < <(printf '%s\n' "${flat[@]}"   | awk 'NF && !seen[$0]++')
+}
 
-# Then install other packages
-section_header "Installing System Packages"
-install_pacman_packages
+# Split NATIVE_PACKAGES into ones pacman can install and ones from the AUR.
+split_packages() {
+    local -A in_repo=()
+    local pkg
+    while read -r pkg; do
+        in_repo[$pkg]=1
+    done < <(pacman -Slq)
 
-# Install non-gaming Flatpak applications
-section_header "Installing Flatpak Applications"
-install_flatpaks
+    REPO_PACKAGES=()
+    AUR_PACKAGES=()
+    for pkg in "${NATIVE_PACKAGES[@]}"; do
+        if [[ -n ${in_repo[$pkg]:-} ]]; then
+            REPO_PACKAGES+=("$pkg")
+        else
+            AUR_PACKAGES+=("$pkg")
+        fi
+    done
+}
 
-# Ask for gaming package installation
-section_header "Gaming Package Selection"
-select_gaming_packages
+show_plan() {
+    section_header "Installation Plan"
+    echo "${BOLD}Profile:${NC}       $PROFILE"
+    echo "${BOLD}AUR helper:${NC}    $AUR_HELPER"
+    if (( SKIP_MIRRORS )); then
+        echo "${BOLD}Mirrors:${NC}       leave as they are"
+    else
+        echo "${BOLD}Mirrors:${NC}       fastest HTTPS mirrors in ${MIRROR_COUNTRY:-any country}"
+    fi
+    echo "${BOLD}Chaotic-AUR:${NC}   $( (( USE_CHAOTIC )) && echo yes || echo no )"
+    profile_includes_gaming && echo "${BOLD}multilib:${NC}      enabled (needed for Steam and 32-bit games)"
+    echo
+    echo "${BOLD}${#NATIVE_PACKAGES[@]} system packages:${NC}"
+    printf '%s ' "${NATIVE_PACKAGES[@]}" | fmt -w 76 | sed 's/^/  /'
+    echo
+    echo "${BOLD}${#FLATPAK_PACKAGES[@]} Flatpak apps:${NC}"
+    if (( ${#FLATPAK_PACKAGES[@]} )); then
+        printf '%s ' "${FLATPAK_PACKAGES[@]}" | fmt -w 76 | sed 's/^/  /'
+    fi
+    echo
 
-# Remove GNOME packages
-section_header "Removing GNOME Packages"
-remove_gnome_packages
+    if ! ask_yes_no "Start the installation?" y; then
+        echo "Nothing was changed."
+        exit 0
+    fi
+}
 
-# Install GNOME extensions
-section_header "Installing GNOME Extensions"
-install_gnome_extensions
+# --------------------------------------------------------------------------
+# System setup
+# --------------------------------------------------------------------------
 
-# Install themes
-section_header "Installing Themes"
-install_themes
+enable_multilib() {
+    profile_includes_gaming || return 0
+    section_header "Enabling the multilib Repository"
 
-# Show summary
-section_header "Installation Summary"
-show_summary
+    if grep -q '^\[multilib\]' "$PACMAN_CONF"; then
+        log "multilib is already enabled"
+        return 0
+    fi
+    if ! grep -q '^#\[multilib\]' "$PACMAN_CONF"; then
+        die "Couldn't find the [multilib] section in $PACMAN_CONF. Enable it by hand (https://wiki.archlinux.org/title/Official_repositories#multilib) and run again."
+    fi
 
-echo -e "\n${GREEN}${BOLD}✨ Installation process completed successfully! ✨${NC}\n"
+    backup_file "$PACMAN_CONF"
+    run sudo sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' "$PACMAN_CONF"
+    log "multilib enabled"
+}
+
+setup_mirrors() {
+    (( SKIP_MIRRORS )) && return 0
+    section_header "Updating Package Mirrors"
+
+    if ! command_exists reflector; then
+        progress "Installing reflector (this also updates the system)..."
+        # -Syu rather than -Sy: installing after only syncing risks a partial upgrade.
+        if ! run sudo pacman -Syu --needed --noconfirm reflector; then
+            error_log "Couldn't install reflector; keeping the current mirror list"
+            return 0
+        fi
+    fi
+
+    backup_file "$MIRRORLIST"
+
+    local -a args=(--protocol https --age 12 --latest 20 --sort rate --save "$MIRRORLIST")
+    if [[ -n $MIRROR_COUNTRY ]]; then
+        args=(--country "$MIRROR_COUNTRY" "${args[@]}")
+    fi
+
+    progress "Ranking mirrors (${MIRROR_COUNTRY:-worldwide}); this can take a minute..."
+    if run sudo reflector "${args[@]}" && { (( DRY_RUN )) || [[ -s "$MIRRORLIST" ]]; }; then
+        log "Mirror list updated"
+    else
+        error_log "reflector failed; restoring the previous mirror list"
+        run sudo cp -a "$MIRRORLIST.bak-$RUN_STAMP" "$MIRRORLIST"
+    fi
+}
+
+setup_chaotic_aur() {
+    (( USE_CHAOTIC )) || return 0
+    section_header "Setting up the Chaotic-AUR Repository"
+
+    if grep -q '^\[chaotic-aur\]' "$PACMAN_CONF"; then
+        log "Chaotic-AUR is already configured"
+        return 0
+    fi
+
+    local key=3056513887B78AEB
+    local cdn=https://cdn-mirror.chaotic.cx/chaotic-aur
+
+    progress "Importing the Chaotic-AUR signing key..."
+    if ! run sudo pacman-key --recv-key "$key" --keyserver keyserver.ubuntu.com ||
+       ! run sudo pacman-key --lsign-key "$key"; then
+        error_log "Couldn't import the Chaotic-AUR key; continuing without Chaotic-AUR"
+        USE_CHAOTIC=0
+        return 0
+    fi
+
+    progress "Installing the Chaotic-AUR keyring and mirror list..."
+    if ! run sudo pacman -U --noconfirm "$cdn/chaotic-keyring.pkg.tar.zst" "$cdn/chaotic-mirrorlist.pkg.tar.zst"; then
+        error_log "Couldn't install the Chaotic-AUR keyring; continuing without Chaotic-AUR"
+        USE_CHAOTIC=0
+        return 0
+    fi
+
+    backup_file "$PACMAN_CONF"
+    if (( DRY_RUN )); then
+        run sudo tee -a "$PACMAN_CONF" "<<< [chaotic-aur] Include = /etc/pacman.d/chaotic-mirrorlist"
+    else
+        printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n' | sudo tee -a "$PACMAN_CONF" >/dev/null
+    fi
+    log "Chaotic-AUR added to $PACMAN_CONF"
+}
+
+system_upgrade() {
+    section_header "Updating the System"
+    progress "Syncing package databases and upgrading..."
+    run sudo pacman -Syu --noconfirm || die "System upgrade failed"
+    log "System is up to date"
+}
+
+install_aur_helper() {
+    section_header "Installing the AUR Helper"
+
+    run sudo pacman -S --needed --noconfirm base-devel git ||
+        die "Couldn't install base-devel and git (needed to build AUR packages)"
+
+    if command_exists "$AUR_HELPER"; then
+        log "$AUR_HELPER is already installed"
+        return 0
+    fi
+
+    # Chaotic-AUR ships ready-built paru and yay.
+    if pacman -Si "$AUR_HELPER" >/dev/null 2>&1; then
+        progress "Installing $AUR_HELPER from the repositories..."
+        run sudo pacman -S --needed --noconfirm "$AUR_HELPER" || die "Failed to install $AUR_HELPER"
+    else
+        progress "Building $AUR_HELPER from the AUR..."
+        TEMP_DIR=$(mktemp -d)
+        run git clone --depth 1 "https://aur.archlinux.org/$AUR_HELPER.git" "$TEMP_DIR/$AUR_HELPER" ||
+            die "Failed to download $AUR_HELPER from the AUR"
+        run env -C "$TEMP_DIR/$AUR_HELPER" makepkg -si --noconfirm ||
+            die "Failed to build $AUR_HELPER"
+    fi
+
+    if (( ! DRY_RUN )) && ! command_exists "$AUR_HELPER"; then
+        die "$AUR_HELPER was installed but can't be found on PATH"
+    fi
+    log "$AUR_HELPER installed"
+}
+
+# --------------------------------------------------------------------------
+# Installing packages
+# --------------------------------------------------------------------------
+
+pacman_install() {
+    run sudo pacman -S --needed --noconfirm "$@"
+}
+
+aur_install() {
+    case $AUR_HELPER in
+        paru) run paru -S --needed --noconfirm --skipreview "$@" ;;
+        yay)  run yay -S --needed --noconfirm --answerdiff None --answerclean None --answeredit None "$@" ;;
+    esac
+}
+
+flatpak_install() {
+    run sudo flatpak install -y --noninteractive flathub "$@"
+}
+
+# install_all LABEL INSTALLER PACKAGES...
+# Installs everything in one go. If that fails, retries one package at a time
+# so a single bad package doesn't stop the rest, and records what failed.
+install_all() {
+    local label=$1 installer=$2 pkg
+    shift 2
+
+    if (( $# == 0 )); then
+        log "No $label packages to install"
+        return 0
+    fi
+
+    progress "Installing $# $label package(s)..."
+    if "$installer" "$@"; then
+        log "$label packages installed"
+        return 0
+    fi
+
+    warn "Installing all $label packages at once failed; retrying one at a time to find the problem"
+    for pkg in "$@"; do
+        if ! "$installer" "$pkg"; then
+            FAILED+=("$pkg ($label)")
+            error_log "Failed to install $pkg"
+        fi
+    done
+}
+
+install_native_packages() {
+    section_header "Installing System Packages"
+    split_packages
+    if (( DRY_RUN )); then
+        warn "Dry run: repos this script would enable (multilib, Chaotic-AUR) aren't active yet, so some of their packages show up as AUR here"
+    fi
+    install_all "repository" pacman_install "${REPO_PACKAGES[@]}"
+    install_all "AUR" aur_install "${AUR_PACKAGES[@]}"
+}
+
+install_flatpaks() {
+    (( ${#FLATPAK_PACKAGES[@]} )) || return 0
+    section_header "Installing Flatpak Apps"
+
+    if (( ! DRY_RUN )) && ! command_exists flatpak; then
+        error_log "flatpak isn't installed, so no Flatpak apps were installed"
+        FAILED+=("all Flatpak apps (flatpak missing)")
+        return 0
+    fi
+
+    if ! run sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; then
+        error_log "Couldn't add the Flathub remote, so no Flatpak apps were installed"
+        FAILED+=("all Flatpak apps (Flathub unavailable)")
+        return 0
+    fi
+
+    install_all "Flatpak" flatpak_install "${FLATPAK_PACKAGES[@]}"
+}
+
+show_summary() {
+    section_header "Summary"
+
+    if (( ${#FAILED[@]} )); then
+        echo "${YELLOW}${BOLD}Finished, but ${#FAILED[@]} item(s) failed:${NC}"
+        printf '  %s\n' "${FAILED[@]}"
+        echo
+        echo "Search the log for the error messages: $LOG_FILE"
+    else
+        echo "${GREEN}${BOLD}✨ Everything installed successfully! ✨${NC}"
+    fi
+
+    echo
+    echo "${BOLD}Next steps:${NC}"
+    echo "  • Reboot so new drivers and services take effect."
+    if [[ $PROFILE == workstation || $PROFILE == both ]]; then
+        echo "  • Services are installed but not turned on. For example:"
+        echo "      sudo systemctl enable --now docker libvirtd cups ufw"
+        echo "      sudo usermod -aG docker,libvirt \"\$USER\"   (then log out and back in)"
+    fi
+    echo "  • Log: $LOG_FILE"
+
+    if (( ${#FAILED[@]} )); then
+        return 1
+    fi
+}
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+main() {
+    parse_args "$@"
+
+    mkdir -p "$LOG_DIR"
+    exec > >(tee -a "$LOG_FILE") 2>&1
+    trap cleanup EXIT
+    trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
+
+    print_header
+    (( DRY_RUN )) && warn "Dry run: nothing will be changed"
+
+    section_header "Checking System Requirements"
+    check_system_requirements
+
+    section_header "Choosing What to Install"
+    choose_profile
+    choose_aur_helper
+    choose_mirror_country
+    choose_chaotic
+    load_packages
+    show_plan
+
+    start_sudo_keepalive
+    enable_multilib
+    setup_mirrors
+    setup_chaotic_aur
+    system_upgrade
+    install_aur_helper
+    install_native_packages
+    install_flatpaks
+
+    if ! show_summary; then
+        exit 1
+    fi
+}
+
+main "$@"

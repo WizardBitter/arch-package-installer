@@ -1,0 +1,37 @@
+# Workstation profile: development, virtual machines and office work.
+
+# --- Development ---
+base-devel
+git
+github-cli
+python
+python-pipx
+nodejs
+npm
+rustup
+go
+cmake
+ninja
+gdb
+jq
+ripgrep
+fd
+neovim
+windsurf
+
+# --- Containers ---
+docker
+docker-compose
+
+# --- Virtual machines ---
+qemu-full
+libvirt
+virt-manager
+dnsmasq
+
+# --- Office & printing ---
+libreoffice-fresh
+cups
+
+# --- Firewall ---
+ufw

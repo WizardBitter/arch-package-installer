@@ -15,7 +15,7 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROFILE_DIR="$SCRIPT_DIR/profiles"
-RUN_STAMP="$(date '+%Y%m%d-%H%M%S')"
+RUN_STAMP="${API_RUN_STAMP:-$(date '+%Y%m%d-%H%M%S')}"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/arch-package-installer"
 LOG_FILE="$LOG_DIR/install-$RUN_STAMP.log"
 MIN_FREE_GB=10
@@ -900,12 +900,15 @@ install_aur_helper() {
         progress "Installing $AUR_HELPER from the repositories..."
         run sudo pacman -S --needed --noconfirm "$AUR_HELPER" || die "Failed to install $AUR_HELPER"
     else
-        progress "Building $AUR_HELPER from the AUR..."
+        # The -bin package is the upstream release binary: it installs in
+        # seconds, while building paru from source pulls in ~600 MB of Rust.
+        local pkg="$AUR_HELPER-bin"
+        progress "Installing $pkg from the AUR..."
         TEMP_DIR=$(mktemp -d)
-        run git clone --depth 1 "https://aur.archlinux.org/$AUR_HELPER.git" "$TEMP_DIR/$AUR_HELPER" ||
-            die "Failed to download $AUR_HELPER from the AUR"
-        run env -C "$TEMP_DIR/$AUR_HELPER" makepkg -si --noconfirm ||
-            die "Failed to build $AUR_HELPER"
+        run git clone --depth 1 "https://aur.archlinux.org/$pkg.git" "$TEMP_DIR/$pkg" ||
+            die "Failed to download $pkg from the AUR"
+        run env -C "$TEMP_DIR/$pkg" makepkg -si --noconfirm ||
+            die "Failed to install $pkg"
     fi
 
     if (( ! DRY_RUN )) && ! command_exists "$AUR_HELPER"; then
@@ -960,12 +963,31 @@ install_all() {
     done
 }
 
+# rustup and rust conflict (both provide cargo). If rust is already installed,
+# for example from an earlier source build of paru, installing rustup has to
+# remove it, and --noconfirm answers "no" to that. Answer yes for this one
+# package only (--ask 4 = remove conflicting packages).
+replace_rust_with_rustup() {
+    if ! printf '%s\n' "${REPO_PACKAGES[@]}" | grep -qx rustup; then
+        return 0
+    fi
+    if ! is_installed rust || is_installed rustup; then
+        return 0
+    fi
+    progress "Replacing the rust package with rustup..."
+    if ! run sudo pacman -S --needed --noconfirm --ask 4 rustup; then
+        FAILED+=("rustup (couldn't replace rust)")
+        error_log "Couldn't replace rust with rustup"
+    fi
+}
+
 install_native_packages() {
     section_header "Installing System Packages"
     split_packages
     if (( DRY_RUN )); then
         warn "Dry run: repos this script would enable (multilib, Chaotic-AUR) aren't active yet, so some of their packages show up as AUR here"
     fi
+    replace_rust_with_rustup
     install_all "repository" pacman_install "${REPO_PACKAGES[@]}"
     install_all "AUR" aur_install "${AUR_PACKAGES[@]}"
 
@@ -1358,6 +1380,9 @@ show_summary() {
     if has_gpu nvidia && (( ! NVIDIA_SUPPORTED )); then
         echo "  • Your NVIDIA card needs the legacy driver: https://wiki.archlinux.org/title/NVIDIA"
     fi
+    if is_installed rustup && ! rustup default >/dev/null 2>&1; then
+        echo "  • Install the Rust toolchain when you need it:  rustup default stable"
+    fi
     if (( ZEN_IS_DEFAULT )); then
         echo "  • linux-zen is the default kernel. If it ever won't boot, pick the standard"
         echo "    \"Arch Linux\" entry in the boot menu. Check which is running with: uname -r"
@@ -1382,11 +1407,28 @@ show_summary() {
 # Main
 # --------------------------------------------------------------------------
 
+# Record everything shown on screen in $LOG_FILE.
+# In a terminal, re-run the script inside script(1). It gives the script a
+# real terminal, so pacman, makepkg and the AUR helper keep their progress
+# bars and prompts. Piping through tee would hide them and make long downloads
+# look frozen. Without a terminal (CI, cron) fall back to tee.
+start_logging() {
+    mkdir -p "$LOG_DIR"
+    if [[ -n ${API_LOGGING:-} ]]; then
+        return 0   # already running inside script(1)
+    fi
+    if [[ -t 0 && -t 1 ]] && command_exists script; then
+        export API_LOGGING=1 API_RUN_STAMP="$RUN_STAMP"
+        exec script --quiet --flush --return \
+            --command "$(printf '%q ' bash "${BASH_SOURCE[0]}" "$@")" "$LOG_FILE"
+    fi
+    exec > >(tee -a "$LOG_FILE") 2>&1
+}
+
 main() {
     parse_args "$@"
 
-    mkdir -p "$LOG_DIR"
-    exec > >(tee -a "$LOG_FILE") 2>&1
+    start_logging "$@"
     trap cleanup EXIT
     trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 

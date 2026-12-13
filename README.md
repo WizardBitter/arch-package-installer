@@ -2,7 +2,7 @@
 
 A Bash script that sets up a fresh Arch Linux install for **gaming**, **workstation** use, or **both**. It installs drivers for your hardware, your chosen packages, and recommended system settings. Package lists live in plain text files, so you can change what gets installed without touching the script.
 
-[![Checks](https://github.com/WizardBitter/arch-package-installer/actions/workflows/checks.yml/badge.svg)](https://github.com/WizardBitter/arch-package-installer/actions/workflows/checks.yml)
+[![Checks](https://github.com/waarmachine/arch-package-installer/actions/workflows/checks.yml/badge.svg)](https://github.com/waarmachine/arch-package-installer/actions/workflows/checks.yml)
 
 ## Features
 
@@ -23,7 +23,7 @@ A Bash script that sets up a fresh Arch Linux install for **gaming**, **workstat
 ## Usage
 
 ```bash
-git clone https://github.com/WizardBitter/arch-package-installer.git
+git clone https://github.com/waarmachine/arch-package-installer.git
 cd arch-package-installer
 ./installpacks.sh
 ```

@@ -663,7 +663,7 @@ show_tweaks() {
     if profile_includes_workstation; then
         echo "  • Docker, libvirt (virtual machines) and printing services"
         echo "  • you join the docker and libvirt groups"
-        echo "  • ufw firewall on: block incoming, allow outgoing"
+        echo "  • ufw firewall on: block incoming, allow outgoing, LocalSend port 53317 open"
     fi
     return 0
 }
@@ -1275,6 +1275,10 @@ setup_firewall() {
     run sudo ufw allow in on virbr0
     run sudo ufw route allow in on virbr0
     run sudo ufw route allow out on virbr0
+    # LocalSend (in the base Flatpak list) finds and talks to other devices
+    # on port 53317, over both UDP and TCP.
+    run sudo ufw allow 53317/udp
+    run sudo ufw allow 53317/tcp
     if run sudo ufw --force enable; then
         log "Firewall on: incoming connections blocked, outgoing allowed"
     else

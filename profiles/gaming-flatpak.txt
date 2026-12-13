@@ -10,7 +10,4 @@ org.DolphinEmu.dolphin-emu
 org.ppsspp.PPSSPP
 app.xemu.xemu
 net.pcsx2.PCSX2
-io.github.ryubing.Ryujinx
-net.rpcs3.RPCS3
 io.mgba.mGBA
-net.shadps4.shadPS4

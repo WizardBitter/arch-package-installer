@@ -1,10 +1,7 @@
 # Flatpak apps (from Flathub) installed with every profile.
 
 com.spotify.Client
-com.usebottles.bottles
 dev.bragefuglseth.Keypunch
-dev.vencord.Vesktop
-io.github.flattool.Warehouse
 io.github.giantpinkrobots.flatsweep
 io.gitlab.theevilskeleton.Upscaler
 io.missioncenter.MissionCenter

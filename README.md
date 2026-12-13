@@ -68,7 +68,7 @@ Each profile is a set of text files in `profiles/`:
 | `hardware/*.txt` | Matching hardware (see [Hardware](#hardware)) |
 | `optional/snapper.txt`, `optional/zen-kernel.txt` | When you choose snapshots or linux-zen |
 
-- **Base:** everyday tools, Firefox, VLC, terminal, fonts, Timeshift, Flatpak, plus apps like Spotify, Obsidian and Vesktop.
+- **Base:** everyday tools, Brave Origin, VLC, terminal, fonts, Timeshift, Flatpak, plus apps like Spotify and Obsidian.
 - **Gaming:** Steam, Lutris, GameMode, Gamescope, MangoHud, Wine with its optional libraries, DXVK, controller support, Heroic, ProtonPlus and emulators.
 - **Workstation:** compilers and developer tools, Docker, QEMU/virt-manager, LibreOffice, printing (CUPS) and a firewall (ufw).
 
@@ -100,7 +100,7 @@ Unless you pass `--no-tweaks`, the script also:
 - **Gaming:** adds you to the `gamemode` group
 - **Workstation:**
   - turns on Docker, libvirt and CUPS, and adds you to the `docker` and `libvirt` groups
-  - turns on the ufw firewall: incoming blocked, outgoing allowed, with SSH allowed if it's running and libvirt's VM network let through
+  - turns on the ufw firewall: incoming blocked, outgoing allowed, with SSH allowed if it's running, libvirt's VM network let through, and port 53317 (UDP and TCP) open for LocalSend
 
 The script backs up every config file it changes as `<file>.bak-<date>-<time>`.
 

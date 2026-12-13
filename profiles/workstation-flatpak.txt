@@ -1,4 +1,4 @@
 # Flatpak apps (from Flathub) for the workstation profile.
 # Add one app ID per line, for example:
-# org.gimp.GIMP
-# org.inkscape.Inkscape
+org.gimp.GIMP
+org.inkscape.Inkscape

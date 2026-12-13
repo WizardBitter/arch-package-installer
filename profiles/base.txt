@@ -17,11 +17,12 @@ fzf
 btop
 htop
 nvtop
+ntfsprogs
 fastfetch
+starship
 cronie
 gparted
 timeshift
-octopi
 flatpak
 flatseal
 
@@ -31,8 +32,7 @@ zram-generator          # compressed swap in RAM
 reflector               # keeps the mirror list fresh
 
 # --- Everyday apps ---
-firefox
-firefox-ublock-origin
+brave-origin-bin
 vlc
 geany
 ghostty

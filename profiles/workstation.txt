@@ -16,8 +16,7 @@ gdb
 jq
 ripgrep
 fd
-neovim
-# windsurf-bin          # Windsurf editor: no longer on the AUR (Dec 2026); install it from windsurf.com
+vscodium
 
 # --- Containers ---
 docker

@@ -1,0 +1,20 @@
+# Packages that are meant to come from the AUR.
+#
+# scripts/check-packages.sh fails for any other package that isn't in the
+# official repos, so a package Arch drops from its repos (or renames) is
+# noticed instead of silently being built from the AUR.
+#
+# Before adding a package here, check it on https://aur.archlinux.org: who
+# maintains it, how many votes it has, and when it was last updated.
+
+# --- From the profiles ---
+brave-origin-bin
+dxvk-bin
+game-devices-udev
+oh-my-posh-bin
+vscodium-bin
+
+# --- Installed by the script itself ---
+paru
+yay
+update-grub

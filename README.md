@@ -16,7 +16,8 @@ A Bash script that sets up a fresh Arch Linux install for **gaming**, **workstat
 - Optionally adds the [Chaotic-AUR](https://aur.chaotic.cx/) repo for ready-built AUR packages
 - Ranks the fastest HTTPS mirrors with `reflector`
 - Installs packages in batches; if a batch fails, it retries one by one and lists exactly what failed at the end
-- Shows the full plan and asks before changing anything
+- Shows the full plan and asks before changing anything, with AUR packages listed separately (votes, maintainer, last update) and warnings for orphaned, out-of-date or little-used ones
+- `--review` to read each AUR build script before it's built
 - `--dry-run` to preview, `--yes` to run without questions
 - Backs up every system config file before changing it
 
@@ -45,6 +46,7 @@ The script asks which profile to use, which AUR helper to install, which country
 | `--no-tweaks` | Don't change pacman/makepkg settings, zram, services or groups |
 | `--snapper` / `--no-snapper` | Set up snapper snapshots, or don't, without asking (btrfs only) |
 | `--zen` / `--no-zen` | Install the linux-zen kernel, or don't, without asking |
+| `--review` | Show each AUR build script and ask before building it (can't be used with `--yes`) |
 | `-y`, `--yes` | No questions; use the defaults (needs `--profile`) |
 | `-n`, `--dry-run` | Show what would happen without changing anything |
 | `-h`, `--help` | Show help |
@@ -69,7 +71,7 @@ Each profile is a set of text files in `profiles/`:
 | `optional/snapper.txt`, `optional/zen-kernel.txt` | When you choose snapshots or linux-zen |
 
 - **Base:** everyday tools, Brave Origin, VLC, terminal, fonts, Timeshift, Flatpak, plus apps like Spotify and Obsidian.
-- **Gaming:** Steam, Lutris, GameMode, Gamescope, MangoHud, Wine with its optional libraries, DXVK, controller support, Heroic, ProtonPlus and emulators.
+- **Gaming:** Steam, Lutris, GameMode, Gamescope, MangoHud, Wine with its optional libraries, DXVK, controller support, Heroic, ProtonPlus, RetroArch (with its menu icons, shaders and a PlayStation core) and emulators.
 - **Workstation:** compilers and developer tools, Docker, QEMU/virt-manager, LibreOffice, printing (CUPS) and a firewall (ufw).
 
 ### Hardware
@@ -100,7 +102,7 @@ Unless you pass `--no-tweaks`, the script also:
 - **Gaming:** adds you to the `gamemode` group
 - **Workstation:**
   - turns on Docker, libvirt and CUPS, and adds you to the `docker` and `libvirt` groups
-  - turns on the ufw firewall: incoming blocked, outgoing allowed, with SSH allowed if it's running, libvirt's VM network let through, and port 53317 (UDP and TCP) open for LocalSend
+  - turns on the ufw firewall: incoming blocked, outgoing allowed, with SSH allowed if it's running, libvirt's VM network let through, and port 53317 (UDP and TCP) open for LocalSend on local networks only (private IPv4 ranges and local IPv6), not public Wi-Fi or the internet
 
 The script backs up every config file it changes as `<file>.bak-<date>-<time>`.
 
@@ -111,7 +113,7 @@ If `/` is btrfs, the script offers to set up [snapper](https://wiki.archlinux.or
 - `snap-pac` takes a snapshot before and after every pacman run, so any update or install can be undone
 - Snapshots are also taken hourly (5 kept) and daily (7 kept); pacman snapshots are capped at 10
 - On GRUB, `grub-btrfs` adds the snapshots to the boot menu, so you can boot one if an update breaks the system
-- A snapshot named "Before arch-package-installer" is taken before the main install
+- A snapshot named "arch-package-installer: before installing packages" is taken before the profile packages go in. Snapper can only be installed after the first system upgrade, so this snapshot is the state *after* that upgrade
 - Only `/` is snapshotted, not `/home`
 - Timeshift is left out, since it would also manage btrfs snapshots
 
@@ -135,6 +137,10 @@ Edit the files in `profiles/`: put one package per line, and anything after `#` 
 
 Packages listed in more than one file are only installed once.
 
+Use each package's real name. If you list a name that a repo package only *provides* (for example `opencl-icd-loader`, which `ocl-icd` provides), the script still installs it from the repos, but the package check asks you to use the real name.
+
+If you add an AUR package on purpose, also add it to `scripts/aur-packages.txt`. The package check fails for any other package that isn't in the official repos.
+
 ## After installing
 
 - Reboot so new drivers, microcode, group memberships and settings take effect.
@@ -149,7 +155,7 @@ Each run writes a full log to `~/.local/state/arch-package-installer/install-<da
 GitHub Actions (`.github/workflows/checks.yml`) runs on every push and once a week:
 
 - **ShellCheck** on the scripts
-- **Package names:** `scripts/check-packages.sh` confirms every package in `profiles/` still exists in the official repos, the AUR or Flathub. Arch renames and drops packages from time to time, so this catches broken names before a real install does.
+- **Package names:** `scripts/check-packages.sh` confirms every package in `profiles/` still exists and comes from where it should: the official repos under its real name, the AUR only if it's listed in `scripts/aur-packages.txt`, or Flathub. Arch renames packages and drops them from its repos from time to time; without this, a dropped package would quietly turn into an AUR build. Orphaned or out-of-date AUR packages show up as warnings.
 - **Dry run** of the installer for each profile in an Arch container
 
 ## Notes

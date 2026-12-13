@@ -23,53 +23,36 @@ vkd3d
 lib32-vkd3d
 
 # --- Libraries Wine can use but doesn't install by itself ---
-# (Wine's optional dependencies, 64-bit and 32-bit)
+# (64-bit only: Arch's Wine runs 32-bit Windows programs in WoW64 mode, so it
+# no longer needs lib32-* libraries. Steam pulls in its own 32-bit libraries.)
 alsa-lib
-lib32-alsa-lib
 alsa-plugins
-lib32-alsa-plugins
 libpulse
-lib32-libpulse
-openal
-lib32-openal
-mpg123
-lib32-mpg123
-giflib
-lib32-giflib
 gnutls
-lib32-gnutls
-gtk3
-lib32-gtk3
-libjpeg-turbo
-lib32-libjpeg-turbo
-libldap
-lib32-libldap
-libva
-lib32-libva
 libxcomposite
-lib32-libxcomposite
 libxinerama
-lib32-libxinerama
-libxslt
-lib32-libxslt
-opencl-icd-loader
-lib32-opencl-icd-loader
+ocl-icd                 # OpenCL loader (provides opencl-icd-loader)
+sdl2-compat             # provides sdl2: game controllers in Wine
 v4l-utils
-lib32-v4l-utils
 vulkan-icd-loader
-lib32-vulkan-icd-loader
+lib32-vulkan-icd-loader # 32-bit Vulkan for older games under Proton/DXVK
 
 # --- Video playback in games (cutscenes) ---
 gst-plugins-base-libs
-lib32-gst-plugins-base-libs
 gst-plugins-good
-lib32-gst-plugins-good
 gst-plugins-bad
 gst-plugins-ugly
+gst-libav
 gst-plugin-pipewire
 gst-plugin-va
 
 # --- Extras ---
 dosbox
 wqy-zenhei              # Chinese/Japanese/Korean font, fixes missing text in some games
-libretro-swanstation-git # PlayStation 1 core for RetroArch
+
+# --- RetroArch (emulator frontend) ---
+retroarch
+retroarch-assets-ozone  # menu icons; without them the menu shows black boxes
+retroarch-assets-xmb    # icons for the alternative XMB menu
+libretro-shaders-slang  # visual filters such as CRT scanlines
+libretro-beetle-psx-hw  # PlayStation 1 core (official repos, no AUR build)

@@ -16,7 +16,7 @@ gdb
 jq
 ripgrep
 fd
-vscodium
+vscodium-bin            # ready-built; the vscodium AUR package compiles Electron from source
 
 # --- Containers ---
 docker

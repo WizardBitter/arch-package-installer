@@ -41,6 +41,7 @@ APPLY_TWEAKS=1
 DETECT_HARDWARE=1
 USE_SNAPPER=""       # "" = ask, 1 = yes, 0 = no (only offered on btrfs)
 USE_ZEN=""           # "" = ask, 1 = yes, 0 = no
+AUR_REVIEW=0         # 1 = show each AUR build script before building it
 
 # Hardware, filled in by detect_hardware
 CPU_VENDOR=""         # amd or intel
@@ -139,6 +140,7 @@ Options:
       --no-snapper        don't set up snapper snapshots
       --zen               install the linux-zen kernel without asking
       --no-zen            don't install the linux-zen kernel
+      --review            show each AUR build script and ask before building it
   -y, --yes               don't ask anything; use defaults (needs --profile)
   -n, --dry-run           show what would be done, change nothing
   -h, --help              show this help
@@ -276,6 +278,7 @@ parse_args() {
             --no-snapper)    USE_SNAPPER=0 ;;
             --zen)           USE_ZEN=1 ;;
             --no-zen)        USE_ZEN=0 ;;
+            --review)        AUR_REVIEW=1 ;;
             -y|--yes)        ASSUME_YES=1 ;;
             -n|--dry-run)    DRY_RUN=1 ;;
             -h|--help)       usage; exit 0 ;;
@@ -290,6 +293,10 @@ parse_args() {
     fi
     if [[ -n $AUR_HELPER && ! $AUR_HELPER =~ ^(paru|yay)$ ]]; then
         echo "Unknown AUR helper '$AUR_HELPER'. Use paru or yay." >&2
+        exit 2
+    fi
+    if (( ASSUME_YES && AUR_REVIEW )); then
+        echo "--review needs you at the keyboard, so it can't be combined with --yes." >&2
         exit 2
     fi
     if (( ASSUME_YES )) && [[ -z $PROFILE ]]; then
@@ -614,12 +621,29 @@ split_packages() {
     REPO_PACKAGES=()
     AUR_PACKAGES=()
     for pkg in "${NATIVE_PACKAGES[@]}"; do
-        if [[ -n ${in_repo[$pkg]:-} ]]; then
+        if [[ -n ${in_repo[$pkg]:-} ]] || repo_provides "$pkg"; then
             REPO_PACKAGES+=("$pkg")
         else
             AUR_PACKAGES+=("$pkg")
         fi
     done
+}
+
+# True if a repo package provides this name under another name (for example
+# ocl-icd provides opencl-icd-loader). Without this check, such names would be
+# built from the AUR instead of installed from the official repos.
+repo_provides() {
+    pacman -Sp --print-format '%n' "$1" >/dev/null 2>&1
+}
+
+# Packages that are only in the repos once this script has enabled them
+# (multilib and Chaotic-AUR), so the plan doesn't list them as AUR builds.
+will_be_in_repo() {
+    local pkg=$1
+    if [[ $pkg == lib32-* ]] && profile_includes_gaming && ! grep -q '^\[multilib\]' "$PACMAN_CONF"; then
+        return 0
+    fi
+    return 1
 }
 
 show_hardware() {
@@ -663,9 +687,81 @@ show_tweaks() {
     if profile_includes_workstation; then
         echo "  • Docker, libvirt (virtual machines) and printing services"
         echo "  • you join the docker and libvirt groups"
-        echo "  • ufw firewall on: block incoming, allow outgoing, LocalSend port 53317 open"
+        echo "  • ufw firewall on: block incoming, allow outgoing, LocalSend port 53317 open to local networks"
     fi
     return 0
+}
+
+# Print "name votes maintainer outofdate lastmodified" per AUR package found,
+# from the AUR's web API. Uses jq or python3, whichever is available.
+aur_info() {
+    local json args=() pkg
+    for pkg in "$@"; do
+        args+=(--data-urlencode "arg[]=$pkg")
+    done
+    json=$(curl -fsSG --max-time 20 --retry 2 https://aur.archlinux.org/rpc/v5/info "${args[@]}") || return 1
+    if command_exists jq; then
+        jq -r '.results[] | [.Name, .NumVotes, (.Maintainer // "-"), (if .OutOfDate then "yes" else "no" end),
+               (.LastModified | strftime("%Y-%m-%d"))] | @tsv' <<<"$json"
+    elif command_exists python3; then
+        python3 -c '
+import json, sys, time
+for r in json.load(sys.stdin)["results"]:
+    print("\t".join([r["Name"], str(r["NumVotes"]), r["Maintainer"] or "-",
+                     "yes" if r["OutOfDate"] else "no",
+                     time.strftime("%Y-%m-%d", time.gmtime(r["LastModified"]))]))' <<<"$json"
+    else
+        return 1
+    fi
+}
+
+# List the packages that will be built from the AUR, with the AUR's own trust
+# signals, so you know what gets compiled from user-submitted build scripts.
+show_aur_plan() {
+    split_packages
+    local -a aur=() pkg
+    for pkg in "${AUR_PACKAGES[@]}"; do
+        will_be_in_repo "$pkg" || aur+=("$pkg")
+    done
+    (( ${#aur[@]} )) || return 0
+
+    echo "${BOLD}${#aur[@]} of them are built from the AUR${NC} (build scripts written by AUR users, not Arch):"
+    if (( USE_CHAOTIC )); then
+        echo "  (Chaotic-AUR will supply ready-built copies of many of these)"
+    fi
+    local info name votes maint outdated modified
+    local -A seen=()
+    local -a warnings=()
+    if info=$(aur_info "${aur[@]}"); then
+        printf '  %-28s %6s  %-20s %s\n' "PACKAGE" "VOTES" "MAINTAINER" "UPDATED"
+        while IFS=$'\t' read -r name votes maint outdated modified; do
+            [[ -n $name ]] || continue
+            seen[$name]=1
+            printf '  %-28s %6s  %-20s %s\n' "$name" "$votes" "$maint" "$modified"
+            if [[ $maint == - ]]; then
+                warnings+=("$name has no maintainer (orphaned)")
+            fi
+            if [[ $outdated == yes ]]; then
+                warnings+=("$name is flagged out of date")
+            fi
+            if (( votes < 10 )); then
+                warnings+=("$name has only $votes votes; check it before trusting it")
+            fi
+        done <<<"$info"
+        for pkg in "${aur[@]}"; do
+            [[ -n ${seen[$pkg]:-} ]] || warnings+=("$pkg isn't in the repos or the AUR, so it can't be installed")
+        done
+    else
+        printf '%s ' "${aur[@]}" | fmt -w 76 | sed 's/^/  /'
+        warnings+=("Couldn't fetch AUR details (needs internet, and jq or python3)")
+    fi
+    for pkg in "${warnings[@]}"; do
+        warn "$pkg"
+    done
+    if (( ! AUR_REVIEW )); then
+        echo "  Use --review to read each AUR build script before it runs."
+    fi
+    echo
 }
 
 show_plan() {
@@ -710,6 +806,7 @@ show_plan() {
         printf '%s ' "${FLATPAK_PACKAGES[@]}" | fmt -w 76 | sed 's/^/  /'
     fi
     echo
+    show_aur_plan
 
     if ! ask_yes_no "Start the installation?" y; then
         echo "Nothing was changed."
@@ -848,11 +945,15 @@ setup_chaotic_aur() {
         return 0
     fi
 
-    local key=3056513887B78AEB
+    # Full fingerprint, not the short key ID, so a look-alike key can't be
+    # substituted. (Checked against keyserver.ubuntu.com: Pedro Henrique Lara
+    # Campos, the Chaotic-AUR maintainer.)
+    local key=EF925EA60F33D0CB85C44AD13056513887B78AEB
     local cdn=https://cdn-mirror.chaotic.cx/chaotic-aur
 
     progress "Importing the Chaotic-AUR signing key..."
     if ! run sudo pacman-key --recv-key "$key" --keyserver keyserver.ubuntu.com ||
+       ! run sudo pacman-key --finger "$key" ||
        ! run sudo pacman-key --lsign-key "$key"; then
         error_log "Couldn't import the Chaotic-AUR key; continuing without Chaotic-AUR"
         USE_CHAOTIC=0
@@ -923,6 +1024,14 @@ pacman_install() {
 }
 
 aur_install() {
+    if (( AUR_REVIEW )); then
+        # The helper shows each build script and asks before building it.
+        case $AUR_HELPER in
+            paru) run paru -S --needed "$@" ;;
+            yay)  run yay -S --needed --answerdiff All --answerclean None --answeredit None "$@" ;;
+        esac
+        return
+    fi
     case $AUR_HELPER in
         paru) run paru -S --needed --noconfirm --skipreview "$@" ;;
         yay)  run yay -S --needed --noconfirm --answerdiff None --answerclean None --answeredit None "$@" ;;
@@ -1075,8 +1184,10 @@ setup_snapshots() {
         NEED_GRUB_MKCONFIG=1
     fi
 
-    if run sudo snapper -c root create --cleanup-algorithm number --description "Before arch-package-installer"; then
-        log "Took a snapshot of the system before installing packages"
+    # Snapper can only be installed after the first system upgrade, so this
+    # snapshot is the state after that upgrade, before the profile packages.
+    if run sudo snapper -c root create --cleanup-algorithm number --description "arch-package-installer: before installing packages"; then
+        log "Took a snapshot of the system before installing packages (after the system upgrade)"
     fi
 }
 
@@ -1276,9 +1387,15 @@ setup_firewall() {
     run sudo ufw route allow in on virbr0
     run sudo ufw route allow out on virbr0
     # LocalSend (in the base Flatpak list) finds and talks to other devices
-    # on port 53317, over both UDP and TCP.
-    run sudo ufw allow 53317/udp
-    run sudo ufw allow 53317/tcp
+    # on port 53317, over both UDP and TCP. Only open it to local networks
+    # (private IPv4 ranges, IPv6 link-local and unique-local), not to anyone
+    # on a public Wi-Fi or the internet.
+    local net proto
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10 fc00::/7; do
+        for proto in udp tcp; do
+            run sudo ufw allow from "$net" to any port 53317 proto "$proto" comment LocalSend
+        done
+    done
     if run sudo ufw --force enable; then
         log "Firewall on: incoming connections blocked, outgoing allowed"
     else

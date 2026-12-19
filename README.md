@@ -13,6 +13,7 @@ A Bash script that sets up a fresh Arch Linux install for **gaming**, **workstat
 - Applies recommended system settings (see [System tweaks](#system-tweaks))
 - Optional [snapper snapshots](#snapshots-snapper) on btrfs, so you can roll back a bad update
 - Optional [linux-zen kernel](#linux-zen-kernel), made the default boot entry
+- Optional [niri + DMS desktop](#niri--dms-desktop): a scrolling tiling Wayland compositor with a ready-made bar, launcher and wallpaper-based colours
 - Optionally adds the [Chaotic-AUR](https://aur.chaotic.cx/) repo for ready-built AUR packages
 - Ranks the fastest HTTPS mirrors with `reflector`
 - Installs packages in batches; if a batch fails, it retries one by one and lists exactly what failed at the end
@@ -46,6 +47,7 @@ The script asks which profile to use, which AUR helper to install, which country
 | `--no-tweaks` | Don't change pacman/makepkg settings, zram, services or groups |
 | `--snapper` / `--no-snapper` | Set up snapper snapshots, or don't, without asking (btrfs only) |
 | `--zen` / `--no-zen` | Install the linux-zen kernel, or don't, without asking |
+| `--niri` / `--no-niri` | Install the niri + DMS desktop, or don't, without asking |
 | `--review` | Show each AUR build script and ask before building it (can't be used with `--yes`) |
 | `-y`, `--yes` | No questions; use the defaults (needs `--profile`) |
 | `-n`, `--dry-run` | Show what would happen without changing anything |
@@ -56,6 +58,7 @@ Examples:
 ```bash
 ./installpacks.sh --profile gaming --dry-run
 ./installpacks.sh --profile both --country US --yes
+./installpacks.sh --profile gaming --niri
 ```
 
 ## Profiles
@@ -69,6 +72,7 @@ Each profile is a set of text files in `profiles/`:
 | `workstation.txt`, `workstation-flatpak.txt` | Workstation and Both |
 | `hardware/*.txt` | Matching hardware (see [Hardware](#hardware)) |
 | `optional/snapper.txt`, `optional/zen-kernel.txt` | When you choose snapshots or linux-zen |
+| `optional/niri-dms.txt` | When you choose the niri + DMS desktop |
 
 - **Base:** everyday tools, Brave Origin, VLC, terminal, fonts, Timeshift, Flatpak, plus apps like Spotify and Obsidian.
 - **Gaming:** Steam, Lutris, GameMode, Gamescope, MangoHud, Wine with its optional libraries, DXVK, controller support, Heroic, ProtonPlus, RetroArch (with its menu icons, shaders and a PlayStation core) and emulators.
@@ -130,6 +134,18 @@ The script can install [linux-zen](https://wiki.archlinux.org/title/Kernel#Offic
 - **systemd-boot:** copies your standard kernel's entry to `arch-zen.conf` (same kernel options) and makes it the `default` in `loader.conf`
 - **Other boot loaders** (or unified kernel images): the kernel is installed, but you need to add its boot entry yourself
 - With an NVIDIA card, the driver switches to `nvidia-open-dkms` so it's built for both kernels
+
+### niri + DMS desktop
+
+The script can install [niri](https://github.com/YaLTeR/niri), a scrolling tiling Wayland compositor, with [DMS](https://duxlabs.dev/docs/dms) (Dux Modular Shell) on top: a bar, app launcher, notifications, lock screen, control centre and colours that follow your wallpaper. It asks with a default of no. Your current desktop stays installed, and you choose between them at the login screen.
+
+- Installs niri, DMS (`dux-shell`), the portals, keyring and PipeWire it needs, and `dux-qt-runtime` from the AUR. DMS 2.2 and later won't start without `dux-qt-runtime`, and the `dux-shell` package doesn't pull it in
+- Runs `dms setup` to write a niri config that starts DMS, plus a themed ghostty config. **If you already have a niri config, it's left alone**; the summary shows the command to switch it to DMS's
+- If no login screen is set up yet, installs **SDDM** and turns it on for the next boot (not straight away, so it doesn't replace the screen you're running the script on)
+- **Gaming profile:** adds `~/.config/niri/gaming.kdl`, which gives Steam games and gamescope variable refresh rate (FreeSync / G-Sync) while they're on screen. For it to work, set your monitor's VRR to "on demand" in DMS Settings → Displays, and turn on FreeSync / Adaptive Sync in the monitor's own menu. The summary reminds you
+- Checks the finished config with `niri validate`
+
+After rebooting, pick the **niri** session at the login screen. Useful keys: Super+Space (apps), Super+Shift+/ (all shortcuts), Super+, (DMS settings), Super+Y (wallpapers).
 
 ### Customising
 

@@ -1,0 +1,25 @@
+# Installed when you choose the niri + DMS desktop (--niri).
+# niri is a scrolling tiling Wayland compositor; DMS (Dux Modular Shell) adds the
+# bar, launcher, notifications, lock screen and wallpaper-based colours.
+# The terminal (ghostty) and fonts come from base.txt.
+# If no login screen is set up yet, the script also installs SDDM.
+
+# --- Compositor and desktop plumbing ---
+niri
+xwayland-satellite      # runs X11 apps (many games, Steam's UI) under niri
+xdg-desktop-portal-gnome # screen sharing and file pickers on niri
+xdg-desktop-portal-gtk
+gnome-keyring           # saves Wi-Fi and app passwords
+polkit
+pipewire
+pipewire-pulse
+wireplumber
+
+# --- Shell ---
+dux-shell               # DMS (was dms-shell)
+dux-qt-runtime          # AUR. DMS 2.2+ won't start without it; dux-shell doesn't depend on it
+matugen                 # wallpaper-based colour themes
+accountsservice         # user picture and name in DMS
+wl-clipboard
+brightnessctl
+nautilus                # file manager

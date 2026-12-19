@@ -41,6 +41,7 @@ APPLY_TWEAKS=1
 DETECT_HARDWARE=1
 USE_SNAPPER=""       # "" = ask, 1 = yes, 0 = no (only offered on btrfs)
 USE_ZEN=""           # "" = ask, 1 = yes, 0 = no
+USE_NIRI=""          # "" = ask, 1 = yes, 0 = no (niri + DMS desktop)
 AUR_REVIEW=0         # 1 = show each AUR build script before building it
 
 # Hardware, filled in by detect_hardware
@@ -65,6 +66,7 @@ NEED_RELOGIN=0
 CHANGED_MKINITCPIO=0
 NEED_GRUB_MKCONFIG=0
 ZEN_IS_DEFAULT=0
+NEED_LOGIN_SCREEN=0   # 1 = no display manager yet; SDDM is installed for niri
 MANUAL_STEPS=()       # things the script couldn't do and you need to do by hand
 
 # Colours
@@ -140,6 +142,8 @@ Options:
       --no-snapper        don't set up snapper snapshots
       --zen               install the linux-zen kernel without asking
       --no-zen            don't install the linux-zen kernel
+      --niri              install the niri + DMS desktop without asking
+      --no-niri           don't install the niri + DMS desktop
       --review            show each AUR build script and ask before building it
   -y, --yes               don't ask anything; use defaults (needs --profile)
   -n, --dry-run           show what would be done, change nothing
@@ -278,6 +282,8 @@ parse_args() {
             --no-snapper)    USE_SNAPPER=0 ;;
             --zen)           USE_ZEN=1 ;;
             --no-zen)        USE_ZEN=0 ;;
+            --niri)          USE_NIRI=1 ;;
+            --no-niri)       USE_NIRI=0 ;;
             --review)        AUR_REVIEW=1 ;;
             -y|--yes)        ASSUME_YES=1 ;;
             -n|--dry-run)    DRY_RUN=1 ;;
@@ -441,6 +447,19 @@ choose_zen() {
     fi
 }
 
+choose_niri() {
+    if [[ -z $USE_NIRI ]]; then
+        if ask_yes_no "Install the niri + DMS desktop (scrolling tiling Wayland compositor with a bar, launcher and wallpaper-based colours; your current desktop stays available at login)?" n; then
+            USE_NIRI=1
+        else
+            USE_NIRI=0
+        fi
+    fi
+    if (( USE_NIRI )) && [[ ! -e $ETC_DIR/systemd/system/display-manager.service ]]; then
+        NEED_LOGIN_SCREEN=1
+    fi
+}
+
 choose_chaotic() {
     if [[ -z $USE_CHAOTIC ]]; then
         if ask_yes_no "Add the Chaotic-AUR repository (ready-built AUR packages, so less compiling)?" y; then
@@ -599,6 +618,14 @@ load_packages() {
 
     if [[ $BOOTLOADER == grub ]]; then
         native+=(update-grub)
+    fi
+
+    if (( USE_NIRI )); then
+        mapfile -t tmp < <(read_list "$PROFILE_DIR/optional/niri-dms.txt")
+        native+=("${tmp[@]}")
+        if (( NEED_LOGIN_SCREEN )); then
+            native+=(sddm)
+        fi
     fi
 
     if (( USE_SNAPPER )); then
@@ -791,6 +818,17 @@ show_plan() {
         echo "${BOLD}Snapshots:${NC}     no"
     else
         echo "${BOLD}Snapshots:${NC}     not available (/ is ${ROOT_FS:-unknown}, snapper needs btrfs)"
+    fi
+    if (( USE_NIRI )); then
+        echo "${BOLD}niri + DMS:${NC}    install the desktop and set it up for you (an existing niri config is left alone)"
+        if (( NEED_LOGIN_SCREEN )); then
+            echo "               no login screen found, so SDDM is installed and turned on for the next boot"
+        fi
+        if profile_includes_gaming; then
+            echo "               Steam games and gamescope get FreeSync/VRR while on screen"
+        fi
+    else
+        echo "${BOLD}niri + DMS:${NC}    no"
     fi
     if profile_includes_gaming; then
         echo "${BOLD}multilib:${NC}      enabled (needed for Steam and 32-bit games)"
@@ -1294,6 +1332,121 @@ update_grub_config() {
 }
 
 # --------------------------------------------------------------------------
+# niri + DMS desktop
+# --------------------------------------------------------------------------
+
+# write_user_file PATH < content: like write_root_file, for files in your home.
+write_user_file() {
+    local path=$1 content
+    content=$(cat)
+    if (( DRY_RUN )); then
+        echo "${BLUE}[dry-run]${NC} write $path:"
+        local line
+        while IFS= read -r line; do
+            echo "      $line"
+        done <<<"$content"
+        return 0
+    fi
+    if [[ -f $path && "$(cat "$path")" == "$content" ]]; then
+        return 0
+    fi
+    if [[ -f $path ]]; then
+        cp -a "$path" "$path.bak-$RUN_STAMP"
+        log "Backed up $path to $path.bak-$RUN_STAMP"
+    fi
+    mkdir -p "$(dirname "$path")"
+    printf '%s\n' "$content" >"$path"
+    log "Wrote $path"
+}
+
+# Steam games and gamescope get variable refresh rate (FreeSync / G-Sync) while
+# they're on screen; the desktop keeps a steady refresh rate. This only takes
+# effect on outputs with VRR set to "on demand", which is left to you, since
+# the script can't know which monitor supports it.
+setup_niri_gaming() {
+    local niri_dir=$1
+    write_user_file "$niri_dir/gaming.kdl" <<'EOF'
+// Written by arch-package-installer. Safe to edit.
+// Steam games and gamescope get variable refresh rate while they're on screen.
+// Needs "variable-refresh-rate on-demand=true" on the output (DMS Settings > Displays).
+window-rule {
+    match app-id=r#"^steam_app_"#
+    match app-id="gamescope"
+    variable-refresh-rate true
+}
+EOF
+    if [[ -f $niri_dir/config.kdl ]] && grep -q '"gaming.kdl"' "$niri_dir/config.kdl"; then
+        :   # already included
+    elif (( DRY_RUN )); then
+        echo "${BLUE}[dry-run]${NC} add 'include optional=true \"gaming.kdl\"' to $niri_dir/config.kdl"
+    elif [[ -f $niri_dir/config.kdl ]]; then
+        printf '\n// Gaming tweaks (arch-package-installer)\ninclude optional=true "gaming.kdl"\n' >>"$niri_dir/config.kdl"
+        log "niri config now includes gaming.kdl"
+    fi
+    MANUAL_STEPS+=("For FreeSync/VRR in games on niri: DMS Settings (Super+,) > Displays, set variable refresh rate to \"on demand\" for your monitor, and turn on FreeSync/Adaptive Sync in the monitor's own menu")
+}
+
+setup_niri_dms() {
+    if (( ! USE_NIRI )); then
+        return 0
+    fi
+    section_header "Setting Up niri and DMS"
+
+    if (( ! DRY_RUN )) && ! { command_exists niri && command_exists dms; }; then
+        error_log "niri or DMS didn't install, so the desktop wasn't set up"
+        FAILED+=("niri + DMS setup (niri or dux-shell missing)")
+        return 0
+    fi
+    if (( ! DRY_RUN )) && ! is_installed dux-qt-runtime; then
+        warn "dux-qt-runtime didn't install; DMS won't start without it (install it from the AUR: $AUR_HELPER -S dux-qt-runtime)"
+    fi
+
+    local niri_dir="$HOME/.config/niri"
+    if [[ -f $niri_dir/config.kdl ]] && grep -q 'dms/' "$niri_dir/config.kdl"; then
+        log "niri is already set up for DMS; leaving its config as it is"
+    elif [[ -f $niri_dir/config.kdl ]]; then
+        warn "You already have a niri config without DMS, so it was left alone"
+        MANUAL_STEPS+=("To switch your niri config to DMS's: dms setup headless --compositor niri --terminal ghostty --force (it backs up your current config first)")
+    else
+        # Writes ~/.config/niri/config.kdl and dms/*.kdl, a themed ghostty
+        # config, and makes niri start DMS through systemd.
+        progress "Writing the niri and DMS configuration..."
+        if run dms setup headless --compositor niri --terminal ghostty --skip-existing; then
+            log "niri is set up for DMS"
+        else
+            error_log "DMS couldn't write its niri configuration"
+            FAILED+=("niri + DMS configuration (run: dms setup)")
+            return 0
+        fi
+    fi
+
+    if profile_includes_gaming; then
+        setup_niri_gaming "$niri_dir"
+    fi
+
+    if (( ! DRY_RUN )) && [[ -f $niri_dir/config.kdl ]]; then
+        if niri validate -c "$niri_dir/config.kdl" >/dev/null 2>&1; then
+            log "niri config is valid"
+        else
+            error_log "niri reports an error in $niri_dir/config.kdl (check with: niri validate)"
+            FAILED+=("niri config check (run: niri validate)")
+        fi
+    fi
+
+    if (( NEED_LOGIN_SCREEN )); then
+        # Enabled but not started: starting it now would replace the screen
+        # you're running this script on.
+        if (( ! DRY_RUN )) && ! is_installed sddm; then
+            warn "SDDM didn't install; you'll need a login screen to start niri"
+        elif run sudo systemctl enable sddm.service; then
+            log "SDDM login screen will start on the next boot"
+        else
+            FAILED+=("sddm.service (login screen)")
+        fi
+    fi
+}
+
+# --------------------------------------------------------------------------
 # System tweaks (after installing packages)
 # --------------------------------------------------------------------------
 
@@ -1479,6 +1632,11 @@ show_summary() {
     if has_gpu nvidia && (( ! NVIDIA_SUPPORTED )); then
         echo "  • Your NVIDIA card needs the legacy driver: https://wiki.archlinux.org/title/NVIDIA"
     fi
+    if (( USE_NIRI )); then
+        echo "  • niri + DMS: pick the \"niri\" session at the login screen. Start with"
+        echo "    Super+Space (apps), Super+Shift+/ (all shortcuts), Super+, (DMS settings)"
+        echo "    and Super+Y (wallpapers; colours follow the wallpaper)."
+    fi
     if (( ZEN_IS_DEFAULT )); then
         echo "  • linux-zen is the default kernel. If it ever won't boot, pick the standard"
         echo "    \"Arch Linux\" entry in the boot menu. Check which is running with: uname -r"
@@ -1526,6 +1684,7 @@ main() {
     choose_chaotic
     choose_snapper
     choose_zen
+    choose_niri
     detect_bootloader
     detect_hardware
     load_packages
@@ -1541,6 +1700,7 @@ main() {
     setup_snapshots
     install_native_packages
     install_flatpaks
+    setup_niri_dms
     configure_zen_boot
     update_grub_config
     apply_system_tweaks

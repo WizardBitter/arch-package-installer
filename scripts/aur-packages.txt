@@ -13,6 +13,7 @@ dxvk-bin
 game-devices-udev
 oh-my-posh-bin
 vscodium-bin
+dux-qt-runtime          # niri + DMS option; maintained by the DMS developer (bbedward)
 
 # --- Installed by the script itself ---
 paru

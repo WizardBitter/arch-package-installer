@@ -565,7 +565,7 @@ detect_bootloader() {
     local loader_info="$HW_ROOT/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
     if [[ -f $HW_ROOT/boot/grub/grub.cfg ]] || is_installed grub; then
         BOOTLOADER=grub
-    elif [[ -r $loader_info ]] && tr -d '\0' <"$loader_info" | grep -q systemd-boot; then
+    elif [[ -r $loader_info ]] && grep -q systemd-boot <<<"$(tr -d '\0' <"$loader_info")"; then
         BOOTLOADER=systemd-boot
     else
         BOOTLOADER=other
@@ -1318,7 +1318,7 @@ add_to_group() {
         warn "Group $group doesn't exist; skipping"
         return 0
     fi
-    if id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$group"; then
+    if grep -qx "$group" <<<"$(id -nG "$USER_NAME" | tr ' ' '\n')"; then
         return 0
     fi
     if run sudo usermod -aG "$group" "$USER_NAME"; then
